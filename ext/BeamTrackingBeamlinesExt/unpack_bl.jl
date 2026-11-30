@@ -83,7 +83,10 @@ function _track!(
   shift_time::Val,
   rf_on,
   batch_start,
-  sink;
+  sink,
+  # nothing, or (st, ix) with CSR: st from csr_setup and the element
+  # index. One argument: nothing costs nothing per element
+  csr_ix;
   kwargs...
 )
   # Get the parameter groups in one pass over the element's ParamDict, then its parent's (if it 
@@ -217,21 +220,15 @@ function _track!(
         (ramp_update_each_particle isa Val{true} || !(sink isa Bunch)) ?
         normalization(bmultipoleparams) : nothing
   for k in 1:n_slices
-    # The fringe field models of the ends of the slice that fringe_at includes (types known after
-    # the barrier)
-    fringe_at = universalparams.fringe_at
-    at_in = fringe_at == Fringe.BothEnds || fringe_at == Fringe.EntranceEnd
-    at_out = fringe_at == Fringe.BothEnds || fringe_at == Fringe.ExitEnd
-    fringe_in = k == 1 && at_in ? universalparams.fringe_in : nothing
-    fringe_out = k == n_slices && at_out ? universalparams.fringe_out : nothing
-    # Which multipoles have edges of their own (fringe_bl.jl), so that their types are known after
-    # the barrier
-    ecase = isnothing(fringe_in) && isnothing(fringe_out) || isnothing(bmultipoleparams) ? nothing :
-            edge_case(bmultipoleparams, universalparams.L)
-    @noinline universal!(bunch, tm, ele, _SliceUniversalParams(universalparams, k), fringe_in, fringe_out, ecase, nrm, alignmentparams, bendparams, bmultipoleparams,
+    # The CSR kick of this slice (csr_bl.jl), or nothing
+    c = isnothing(csr_ix) ? nothing :
+      csr_kicked(csr_ix[1], ele, tm, csr_ix[2], k, n_slices,
+                 (universalparams::UniversalParams).L / n_slices) ?
+      (; st = csr_ix[1], ix = csr_ix[2], k, n_slices) : nothing
+    @noinline universal!(bunch, tm, ele, _SliceUniversalParams(universalparams, k), alignmentparams, bendparams, bmultipoleparams,
                          patchparams, apertureparams, rfparams, beamlineparams, mapparams, fourpotentialparams, emultipoleparams,
                          emfieldparams, ibsparams, ref, ramp_particle_energy_without_rf, ramp_update_each_particle,
-                         shift_time, batch_start, sink; kwargs...)
+                         shift_time, batch_start, sink, c; kwargs...)
   end
 end
 
@@ -262,7 +259,8 @@ function universal!(
   ::Val{ramp_update_each_particle},
   ::Val{shift_time},
   batch_start,
-  sink;
+  sink,
+  csr=nothing;   # the CSR kick of this slice (csr_kick), or nothing
   kwargs...
 ) where {ramp_particle_energy_without_rf, ramp_update_each_particle, shift_time}
   # Every element in a Beamline has the same p_over_q_ref (possibly a function of time)
@@ -347,7 +345,15 @@ function universal!(
   # 2 kernels to update the particles' reference energy,
   # 2 for coordinate conversion with implicit,
   # and 1 to update the particles' reference time
-  kc = KernelChain(Val{13}(), refstate, batch_start)
+  # (+1 for the CSR kick, only where there is one)
+  kc = KernelChain(isnothing(csr) ? Val{11}() : Val{12}(), refstate,
+                   batch_start)
+
+  # CSR first: it was applied before the element (slice) when it was an
+  # effect outside the chain
+  if !isnothing(csr)
+    kc = @inline(csr_kick(kc, bunch, csr, s0, L_slice, preparing))
+  end
   
   if ibs
     kc = @inline(ibs_kick(kc, bunch, ibsparams, bendparams, L_slice, preparing))
