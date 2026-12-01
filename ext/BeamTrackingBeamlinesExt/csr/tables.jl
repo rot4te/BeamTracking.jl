@@ -46,8 +46,8 @@ quadrature). The tables are in `table_type(geom, kp, dz)`.
 
 `I_int` for bins `i ≥ 2`: trapezoid in `I_csr`, or with
 `all_bin_quadrature` Simpson in `u^(1/3)` with 8 intervals (9 nodes)
-per bin (`I_csr_quadrature`; 9 source solves per bin, in blocks as
-above).
+per bin (`I_csr_quadrature`; 8 new source solves per bin, the first
+node being the previous bin's last, in blocks as above).
 
 # Arguments
 - `geom`: centroid geometry, from `CSRGeometry`.

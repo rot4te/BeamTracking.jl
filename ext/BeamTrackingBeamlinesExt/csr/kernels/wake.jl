@@ -153,13 +153,16 @@ function I_csr_integral(z0, z1, geom::CSRGeometry, kp::NamedTuple;
 end
 
 """
-    I_csr_quadrature(k, z0, z1, geom, kp, n) -> (k, integral)
+    I_csr_quadrature(k, z0, z1, geom, kp, n; f0 = nothing)
+        -> (k, integral, f1)
 
 As `I_csr_integral`, with each source search starting where the
 previous one ended (from `k`; nodes in increasing order). Searches end
 in the same element whatever the start element, so the result does not
 depend on the warm start. Returns the work struct after the last node,
-for the next warm start.
+for the next warm start, and the integrand at the last node, which is
+the first node of the next bin (`f0`), so that node is not solved
+again (the same value: same lag, same search result).
 
 # Arguments
 - `k`: work struct (`csr_kick1`) whose `ix_ele_source` starts the
@@ -169,24 +172,40 @@ for the next warm start.
 - `kp`: kick point, from `csr_kick_point`.
 - `n`: number of Simpson intervals in `t = u^(1/3)` (must be even;
   not checked; callers: `N_BIN_QUAD`).
+- `f0`: `nothing`, or the integrand `I_csr_value * 3t^2` at `t =
+  cbrt(z0)` (`f1` of the call for the bin ending at `z0`); `k` must
+  then describe that node's source.
 
 # Returns
-- `(k, integral)`: the work struct after the last node, and
-  `∫ I_csr(u) du` from `z0` to `z1`.
+- `(k, integral, f1)`: the work struct after the last node,
+  `∫ I_csr(u) du` from `z0` to `z1`, and the integrand at `t =
+  cbrt(z1)`.
 """
 function I_csr_quadrature(k::NamedTuple, z0, z1, geom::CSRGeometry,
-                          kp::NamedTuple, n)
+                          kp::NamedTuple, n; f0 = nothing)
   t0 = cbrt(z0)
   h = (cbrt(z1) - t0) / n
   acc = zero(k.L)
+  f1 = acc
   for j in 0:n
+    if j == 0 && f0 !== nothing
+      acc += f0
+      continue
+    end
     t = j == n ? cbrt(z1) : t0 + j * h
     k = convert(typeof(k), merge(k, (; dz_particles = t^3)))
     k, _ = s_source_calc(k, geom, kp)
-    w = (j == 0 || j == n) ? 1 : (isodd(j) ? 4 : 2)
-    acc += w * I_csr_value(k, kp) * 3t^2
+    I = I_csr_value(k, kp)
+    if j == 0 || j == n
+      f = I * 3t^2
+      j == n && (f1 = f)
+      acc += f
+    else
+      # (w I) 3t², as before the end nodes were shared (bitwise)
+      acc += (isodd(j) ? 4 : 2) * I * 3t^2
+    end
   end
-  return k, acc * h / 3
+  return k, acc * h / 3, f1
 end
 
 """
@@ -255,7 +274,9 @@ end
 
 Bins i ≥ 2 by quadrature: block `b` of `n_lag` consecutive bins (the
 blocks run in parallel, `csr_wake_table`) (bin i is block element i - 1); the source search is
-warm-started from node to node and bin to bin within a block.
+warm-started from node to node and bin to bin within a block, and a
+bin's first node is the previous bin's last (`I_csr_quadrature`'s
+`f0`).
 
 # Arguments
 - `I_int`: bin integrals (modified for `i ≥ 2`), from
@@ -270,8 +291,10 @@ warm-started from node to node and bin to bin within a block.
 function csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_lag,
                                     n_quad)
   k = csr_kick1(geom, kp)
+  f = nothing
   for i in (b - 1) * n_lag + 2:min(b * n_lag + 1, length(I_int))
-    k, v = I_csr_quadrature(k, (i - 1) * dz, i * dz, geom, kp, n_quad)
+    k, v, f = I_csr_quadrature(k, (i - 1) * dz, i * dz, geom, kp,
+                               n_quad; f0 = f)
     @inbounds I_int[i] = v
   end
   return nothing

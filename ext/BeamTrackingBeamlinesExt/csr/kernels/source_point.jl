@@ -150,9 +150,8 @@ elements `r` (strictly between source and kick element in
 @inline function middle_excess(acc, geom::CSRGeometry, r, theta_L)
   for i in r
     ce = geom.ele[i]
-    acc += path_excess(0.0, ce.L_chord, ce.spline,
-                       modulo2(theta_L - ce.theta_chord, pi / 2);
-                       bmad_compat = geom.bmad_compat)
+    acc += chord_excess(ce, modulo2(theta_L - ce.theta_chord, pi / 2);
+                        bmad_compat = geom.bmad_compat)
   end
   return acc
 end
