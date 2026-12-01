@@ -731,9 +731,11 @@ documentation: the `CSRSettings` docstring.
   nothing` must leave `track!` and `prepare` unchanged (bitwise snapshot).
 - Scalarize at the entry points only (`csr_binned_kick`, `csr_bin_particles`, `CSRGeometry`,
   `csr_kick_point`); the kick changes only the value of `pz`.
-- Deposit: CPU chunks of 4096 particles summed in chunk order; tables in a fixed number of
-  lag blocks (`CSR_N_BLOCK`): CPU results independent of the thread count. GPU group-local
-  bins with atomics (last bits vary).
+- Deposit: CPU chunks of 4096 particles summed in chunk order; tables in one lag block per
+  thread (`csr_n_block`): the tables do not depend on the block count (searches end on the
+  same bracket whatever the warm start; tested), so CPU results are independent of the
+  thread count. Fewer blocks are cheaper (warm starts, shared quadrature nodes). GPU
+  group-local bins with atomics (last bits vary).
 - Read element parameters with `csr_group` (applies `ignore_params`, as `_track!`), not
   `ele.X`.
 - Geometry: one cubic chord spline per element. Validated against Saldin et al., NIM A 398
