@@ -132,10 +132,13 @@ end
 """
     middle_excess(acc, geom, r, theta_L)
 
-`acc` plus, element by element, the path-length excess `path_excess(0,
-L_chord, spline, modulo2(theta_L - theta_chord, π/2))` of the
-elements `r` (strictly between source and kick element in
-`ddz_calc_csr`).
+`acc` plus the path-length excess `path_excess(0, L_chord, spline,
+modulo2(theta_L - theta_chord, π/2))` of the elements `r` (strictly
+between source and kick element in `ddz_calc_csr`). For two or more
+elements, from the segment sums (`segment_excess`); element by element
+(`middle_excess_loop`) with `bmad_compat`, or where
+`segment_excess` does not apply. The two agree to round-off (the
+sums rearrange the same terms exactly).
 
 # Arguments
 - `acc`: path length [m] accumulated so far.
@@ -148,12 +151,82 @@ elements `r` (strictly between source and kick element in
 - `acc` plus the elements' path-length excesses [m].
 """
 @inline function middle_excess(acc, geom::CSRGeometry, r, theta_L)
+  if !geom.bmad_compat && length(r) >= 2
+    ok, excess = segment_excess(geom.seg, first(r), last(r), theta_L)
+    ok && return acc + excess
+  end
+  return middle_excess_loop(acc, geom, r, theta_L)
+end
+
+"""
+    middle_excess_loop(acc, geom, r, theta_L)
+
+`middle_excess` element by element: `acc` plus `chord_excess` of each
+element of `r`.
+
+# Arguments
+- as `middle_excess`.
+
+# Returns
+- `acc` plus the elements' path-length excesses [m].
+"""
+@inline function middle_excess_loop(acc, geom::CSRGeometry, r, theta_L)
   for i in r
     ce = geom.ele[i]
     acc += chord_excess(ce, modulo2(theta_L - ce.theta_chord, pi / 2);
                         bmad_compat = geom.bmad_compat)
   end
   return acc
+end
+
+"""
+    segment_excess(sg, a, b, theta_L) -> (ok, excess)
+
+Path-length excess of the elements `a:b` from the segment sums `sg`
+(`CSRSegments`). Per element, `excess = dL + (1 - cos δ) L - sin δ
+Δx` with `δ = θ_L - θ_chord` (`chord_excess`). With `θ_r` the
+segment's reference angle, `α = θ_L - θ_r` and `φ = θ_chord - θ_r`,
+exactly
+
+    1 - cos(α - φ) = A + C - A C - sin α sin φ,
+    sin(α - φ) = sin α cos φ - cos α sin φ,
+
+`A = 1 - cos α`, `C = 1 - cos φ`, so each segment's part needs one
+`sincos` of `α` and the sums of `CSRSegments`. Small `α` and `φ`
+keep the cancellation small (error ~eps (α² + φ²) L). `ok = false`
+(and no excess) if `a:b` contains a backstep (negative chord) or
+`|α| + max|φ|` reaches `π/2 - 1e-3` in a segment, where the
+element-by-element angles fold (`modulo2`).
+
+# Arguments
+- `sg`: `CSRSegments` (`geom.seg`).
+- `a`, `b`: first and last element (`a ≤ b`).
+- `theta_L`: floor angle [rad] of the source-to-kick vector.
+
+# Returns
+- `(ok, excess)`: whether the sums apply, and the excess [m].
+"""
+@inline function segment_excess(sg::CSRSegments, a, b, theta_L)
+  excess = zero(promote_type(eltype(sg.theta_ref), typeof(theta_L)))
+  @inbounds begin
+    sg.n_back[b+1] == sg.n_back[a] || return false, excess
+    s_a = sg.seg[a]
+    s_b = sg.seg[b]
+    for s in s_a:s_b
+      lo = max(a, sg.start[s])
+      hi = s == s_b ? b : sg.start[s+1] - 1
+      D = sg.sums[hi]
+      lo > sg.start[s] && (D = D .- sg.sums[lo-1])
+      alpha = modulo2(theta_L - sg.theta_ref[s], pi / 2)
+      abs(alpha) + sg.phi_max[s] < pi / 2 - 1e-3 || return false, excess
+      sh, ch = sincos(alpha / 2)
+      A = 2sh^2
+      sa = 2sh * ch
+      excess += D[1] + A * D[2] + (1 - A) * D[3] - sa * D[4] -
+                (sa * D[5] - (1 - A) * D[6])
+    end
+  end
+  return true, excess
 end
 
 """

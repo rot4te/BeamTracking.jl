@@ -2,6 +2,7 @@ using .CSR: planar_survey, chord_spline,
     spline_val, spline_d1, dspline_len, CSRGeometry,
     s_ref_to_s_chord, modulo2, csr_kick_point, advance_floor, x_axis,
     z_axis
+using StaticArrays: SVector
 
 @testset "Geometry" begin
   @testset "planar_survey" begin
@@ -193,5 +194,79 @@ using .CSR: planar_survey, chord_spline,
     f = CSR.advance_floor_patch(fs[1], (0.1, 0.0, 0.2), (0.0, 0.0, 1.0),
                                 0.25)
     @test f.s == fs[1].s + 0.25
+  end
+
+  @testset "Segment sums of the middle-element excess" begin
+    # segment_excess (the sums of CSRSegments) vs the element loop.
+    # Bound: eps (ΣL (δ_max² + Φ²) + |loop|) with δ the angle of the
+    # source-kick line to the chords; measured up to 7.4x it, and up
+    # to 1.7e3x with one reference angle 0 for the whole line.
+    function seg_check(geom; n = 2000)
+      worst = 0.0
+      n_ok = 0
+      n_same = 0
+      m = length(geom.ele)
+      for j in 1:n
+        # deterministic ranges a < b and line angles near the chords
+        a = 1 + (37j) % (m - 1)
+        b = a + 1 + (53j) % (m - a)
+        dr = geom.ele[b].floor1.r - geom.ele[a].floor0.r
+        th = atan(dr[1], dr[3]) + 1e-4 * sin(7.3j)
+        ok, f = CSR.segment_excess(geom.seg, a, b, th)
+        ok || continue
+        n_ok += 1
+        l = CSR.middle_excess_loop(0.0, geom, a:b, th)
+        els = [e for e in geom.ele[a:b] if !iszero(e.L_chord)]
+        dmax = maximum(e -> abs(modulo2(th - e.theta_chord, pi / 2)),
+                       els)
+        bound = eps() * (sum(e -> abs(e.L_chord), els) *
+            (dmax^2 + CSR.CSR_SEGMENT_PHI^2) + abs(l))
+        worst = max(worst, abs(f - l) / bound)
+        n_same += CSR.middle_excess(0.0, geom, a:b, th) == f
+      end
+      @test n_same == n_ok
+      return worst, n_ok
+    end
+    # Straight line tilted by 0.6 rad with a wiggling centroid and a
+    # zero-length element (one segment)
+    n = 60
+    L = fill(0.5, n); L[20] = 0.0
+    c = zeros(n + 1, 6)
+    c[:, 1] = 1e-4 .* sin.(1:n+1); c[:, 2] = 1e-5 .* cos.(1:n+1)
+    c[21, :] = c[20, :]
+    line = CSRGeometry(L, zeros(n), c; ref_start = (;
+        r = SVector(0.0, 0.0, 0.0), theta = 0.6, s = 0.0))
+    @test length(line.seg.start) == 1
+    worst, n_ok = seg_check(line)
+    @test n_ok == 2000
+    @test worst < 32
+    # Arc of 0.8 rad (15 segments)
+    arc = CSRGeometry(circle_lattice(10.0, 0.1, 80)...)
+    @test length(arc.seg.start) == 15
+    worst, n_ok = seg_check(arc)
+    @test n_ok == 2000
+    @test worst < 32
+
+    # Element loop (bitwise) where the sums do not apply
+    big = CSRGeometry(circle_lattice(10.0, 0.1, 350)...)   # 3.5 rad
+    dr = big.ele[end].floor1.r - big.ele[1].floor0.r
+    th = atan(dr[1], dr[3])
+    @test !first(CSR.segment_excess(big.seg, 1, 350, th))
+    @test CSR.middle_excess(0.0, big, 1:350, th) ===
+          CSR.middle_excess_loop(0.0, big, 1:350, th)
+    # one element, bmad_compat
+    @test CSR.middle_excess(0.0, arc, 7:7, 0.3) ===
+          CSR.middle_excess_loop(0.0, arc, 7:7, 0.3)
+    arc_c = CSRGeometry(circle_lattice(10.0, 0.1, 80)...;
+                        bmad_compat = true)
+    @test CSR.middle_excess(0.0, arc_c, 3:40, 0.2) ===
+          CSR.middle_excess_loop(0.0, arc_c, 3:40, 0.2)
+    # a backstep (negative chord) in the range
+    sg = arc.seg
+    nb = copy(sg.n_back); nb[31:end] .+= 1   # element 30
+    sgb = BeamTracking.CSRSegments(sg.seg, sg.start, sg.theta_ref,
+                                   sg.phi_max, sg.sums, nb)
+    @test !first(CSR.segment_excess(sgb, 20, 40, 0.3))
+    @test first(CSR.segment_excess(sgb, 31, 40, 0.3))
   end
 end
