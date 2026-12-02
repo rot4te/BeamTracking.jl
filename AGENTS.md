@@ -731,11 +731,21 @@ documentation: the `CSRSettings` docstring.
   nothing` must leave `track!` and `prepare` unchanged (bitwise snapshot).
 - Scalarize at the entry points only (`csr_binned_kick`, `csr_bin_particles`, `CSRGeometry`,
   `csr_kick_point`); the kick changes only the value of `pz`.
-- Deposit: CPU chunks of 4096 particles summed in chunk order; tables in a fixed number of
-  lag blocks (`CSR_N_BLOCK`): CPU results independent of the thread count. GPU group-local
-  bins with atomics (last bits vary).
+- Deposit: CPU chunks of 4096 particles summed in chunk order; tables in one lag block per
+  thread (`csr_n_block`): the tables do not depend on the block count (searches end on the
+  same bracket whatever the warm start; tested), so CPU results are independent of the
+  thread count. Fewer blocks are cheaper (warm starts, shared quadrature nodes). GPU
+  group-local bins with atomics (last bits vary).
 - Read element parameters with `csr_group` (applies `ignore_params`, as `_track!`), not
   `ele.X`.
+- Source search: the path-length excess of whole elements between source and kick
+  (`middle_excess`) comes from per-segment sums (`CSRSegments` in `CSRGeometry.seg`, segments
+  of chord angles within `CSR_SEGMENT_PHI = 0.05` rad of a reference): one `sincos` per
+  segment instead of one per element, by an exact angle-addition identity (round-off only:
+  ~eps (α² + φ²) L; ESR wake tables within 5e-13 of the element loop, 6.2x faster). A single
+  reference angle for the whole line (prefix sums) lost precision near straights (2.8e-5 in
+  image tables on ESR). Falls back to the element loop for `bmad_compat`, backsteps and angles
+  near π/2.
 - Geometry: one cubic chord spline per element. Validated against Saldin et al., NIM A 398
   (1997) 373 and Sagan et al., PRST-AB 12, 040703 (2009) (kernels to the papers' own
   approximation error; shielded steady state 0.15-0.43%): the spline adds no measurable error
