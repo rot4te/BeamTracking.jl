@@ -60,21 +60,33 @@ end
               species, params; kick_factor = 1.0) -> NamedTuple
 
 One CSR kick on plain arrays, as tracking applies it: the Δpz per bin
-of `CSR.csr_binned_kick`, interpolated for each live particle with
-`CSR.csr_dpz` (the arithmetic of `csr_pz_kick!`). Errors if a live
-particle is outside the table. Returns `CSR.csr_step_result`.
+of `CSR.csr_binned_kick`, applied by launching the tracking kernel
+`CSR.csr_pz_kick!` on a `Bunch` of the scalar `z` and `pz` (in the
+number type of `pz`; `alive` false is `STATE_LOST`), with the table
+built as `CSR.csr_table` builds it (in the scalar type). Errors if a live particle is
+outside the table (`CSR.count_outside`; the kernel would skip it).
+Returns `CSR.csr_step_result`.
 """
 function csr_kick!(pz, z, q, alive, geom, ix_ele_kick, ds, s_kick,
                    gamma, species, params; kick_factor = 1.0)
   st = CSR.csr_binned_kick(z, q, alive, geom, ix_ele_kick, ds, s_kick,
                            gamma, species, params; kick_factor)
+  T = eltype(pz)
+  v = zeros(T, length(pz), 6)
+  v[:, BeamTracking.ZI] .= T.(CSR.Beamlines.scalarize.(z))
+  v[:, BeamTracking.PZI] .= pz
+  b = Bunch(v)
+  b.coords.state[.!alive] .= STATE_LOST
+  zs = CSR.scalar_array(view(v, :, BeamTracking.ZI))
+  Ts = eltype(zs)
   zc, dz = CSR.bin_centers(st.bins), st.bins.dz
-  for i in eachindex(pz, z, alive)
-    alive[i] || continue
-    dk, inside = CSR.csr_dpz(z[i], zc, st.kick, dz)
-    inside || error("csr_kick!: particle $i outside the table")
-    pz[i] += dk
-  end
+  n = CSR.count_outside(CSR.get_backend(zs), zs, alive, zc, dz)
+  n == 0 || error("csr_kick!: $n live particle(s) outside the table")
+  table = (CSR.csr_table_array(zs, Ts, zc),
+           CSR.csr_table_array(zs, Ts, st.kick), Ts(dz))
+  BeamTracking.launch!(b.coords,
+                       make_kernel_call(CSR.csr_pz_kick!, (table,)))
+  pz .= view(v, :, BeamTracking.PZI)
   return CSR.csr_step_result(st)
 end
 
