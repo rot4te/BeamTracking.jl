@@ -372,18 +372,57 @@ function upstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   # Lz is the z-component from the lattice start to the kick point
   Lz = (fk.r[1] - f0.r[1]) * sin(f0.theta) + (fk.r[3] - f0.r[3]) *
       cos(f0.theta)
-  # Lsz0 is Ls from the lattice start to the kick point
+  Lsz0 = path_start_to_kick(geom, kp)
+  a = 1 / kp.gamma2
+  b = 2 * (Lsz0 - dz - beta2 * Lz)
+  c = (Lsz0 - dz)^2 - beta2 * L0sq
+  ds_source = -(-b + sqrt(b^2 - 4a * c)) / (2a)
+  return upstream_drift_at(k, ds_source, Lsz0, geom, kp), ds_source
+end
+
+"""
+    path_start_to_kick(geom, kp) -> Lsz0
+
+Path length [m] along the centroid from the lattice start to the kick
+point.
+
+# Arguments
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+"""
+function path_start_to_kick(geom::CSRGeometry, kp::NamedTuple)
   ek = geom.ele[kp.ix_ele_kick]
   Lsz0 = path_excess(0.0, kp.s_chord_kick, ek.spline;
                      bmad_compat = geom.bmad_compat) + kp.s_chord_kick
   for i in 1:kp.ix_ele_kick-1
     Lsz0 += geom.ele[i].dL_s + geom.ele[i].L_chord
   end
-  a = 1 / kp.gamma2
-  b = 2 * (Lsz0 - dz - beta2 * Lz)
-  c = (Lsz0 - dz)^2 - beta2 * L0sq
-  ds_source = -(-b + sqrt(b^2 - 4a * c)) / (2a)
+  return Lsz0
+end
 
+"""
+    upstream_drift_at(k, ds_source, Lsz0, geom, kp) -> k
+
+Source geometry fields of `k` for a source at `ds_source < 0` on the
+infinite drift upstream of the lattice (as `upstream_drift_source`,
+for a given position instead of a lag).
+
+# Arguments
+- `k`: work struct (`csr_kick1`).
+- `ds_source`: source position [m] from the lattice start along
+  `geom.start.theta` (negative).
+- `Lsz0`: `path_start_to_kick(geom, kp)`.
+- `geom`, `kp`: as in `upstream_drift_source`.
+
+# Returns
+- `k` with `floor_s`, `L_vec`, `L`, `dL`, `theta_L`, `theta_sl`,
+  `theta_lk` and `s_chord_source = ds_source` set.
+"""
+function upstream_drift_at(k::NamedTuple, ds_source, Lsz0,
+                           geom::CSRGeometry, kp::NamedTuple)
+  fk = kp.floor_k
+  f0 = geom.start
+  ek = geom.ele[kp.ix_ele_kick]
   rs = SVector(f0.r[1] + ds_source * sin(f0.theta), kp.y_source,
                f0.r[3] + ds_source * cos(f0.theta))
   L_vec = fk.r - rs
@@ -391,13 +430,12 @@ function upstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   theta_L = atan(L_vec[1], L_vec[3])
   floor_s = (; r = rs, theta = f0.theta,
              s = source_s(geom, 0, ds_source))
-  k = convert(typeof(k), merge(k, (; floor_s, L_vec, L,
+  return convert(typeof(k), merge(k, (; floor_s, L_vec, L,
                   dL = Lsz0 - ds_source - L,   # ds_source is negative
                   theta_L, theta_sl = f0.theta - theta_L,
                   theta_lk = theta_L - (spline_d1(ek.spline,
       kp.s_chord_kick) + ek.theta_chord),
                   s_chord_source = ds_source)))
-  return k, ds_source
 end
 
 """
@@ -425,14 +463,7 @@ function downstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   beta2 = kp.beta^2
   fk = kp.floor_k
   fe = geom.ele[end].floor1
-  ek = geom.ele[kp.ix_ele_kick]
-  # Lke is Ls from the kick point to the lattice end
-  Lke = path_excess(kp.s_chord_kick, ek.L_chord, ek.spline;
-                    bmad_compat = geom.bmad_compat) + ek.L_chord -
-                        kp.s_chord_kick
-  for i in kp.ix_ele_kick+1:length(geom.ele)
-    Lke += geom.ele[i].dL_s + geom.ele[i].L_chord
-  end
+  Lke = path_kick_to_end(geom, kp)
   ez = z_axis(fe.theta)
   dr = fk.r - fe.r
   # (u - t)² = β² L² with u = -(Lke + dz), L² = L0² - 2t Lz +
@@ -441,20 +472,64 @@ function downstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   b = u - beta2 * (dr[1] * ez[1] + dr[3] * ez[3])
   c = u^2 - beta2 * (dr[1]^2 + dr[3]^2 + kp.y_source^2)
   t = c / (b + sqrt(b^2 - c / kp.gamma2))
+  return downstream_drift_at(k, t, Lke, geom, kp), t
+end
 
-  rs = fe.r + t * ez + SVector(0.0, kp.y_source, 0.0)
+"""
+    path_kick_to_end(geom, kp) -> Lke
+
+Path length [m] along the centroid from the kick point to the lattice
+end.
+
+# Arguments
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+"""
+function path_kick_to_end(geom::CSRGeometry, kp::NamedTuple)
+  ek = geom.ele[kp.ix_ele_kick]
+  Lke = path_excess(kp.s_chord_kick, ek.L_chord, ek.spline;
+                    bmad_compat = geom.bmad_compat) + ek.L_chord -
+                        kp.s_chord_kick
+  for i in kp.ix_ele_kick+1:length(geom.ele)
+    Lke += geom.ele[i].dL_s + geom.ele[i].L_chord
+  end
+  return Lke
+end
+
+"""
+    downstream_drift_at(k, t, Lke, geom, kp) -> k
+
+Source geometry fields of `k` for a source `t ≥ 0` past the lattice
+end on the infinite exit drift (as `downstream_drift_source`, for a
+given position instead of a lag).
+
+# Arguments
+- `k`: work struct (`csr_kick1`).
+- `t`: distance [m] past the lattice end.
+- `Lke`: `path_kick_to_end(geom, kp)`.
+- `geom`, `kp`: as in `downstream_drift_source`.
+
+# Returns
+- `k` with `floor_s`, `L_vec`, `L`, `dL`, `theta_L`, `theta_sl`,
+  `theta_lk` and `s_chord_source = t` set.
+"""
+function downstream_drift_at(k::NamedTuple, t, Lke,
+                             geom::CSRGeometry, kp::NamedTuple)
+  fk = kp.floor_k
+  fe = geom.ele[end].floor1
+  ek = geom.ele[kp.ix_ele_kick]
+  rs = fe.r + t * z_axis(fe.theta) + SVector(0.0, kp.y_source, 0.0)
   L_vec = fk.r - rs
   L = sqrt(L_vec[1]^2 + L_vec[2]^2 + L_vec[3]^2)
   theta_L = atan(L_vec[1], L_vec[3])
   floor_s = (; r = rs, theta = fe.theta,
              s = source_s(geom, length(geom.ele) + 1, t))
-  k = convert(typeof(k), merge(k, (; floor_s, L_vec, L,
+  return convert(typeof(k), merge(k, (; floor_s, L_vec, L,
                   dL = -(Lke + t) - L, theta_L,
                   theta_sl = modulo2(fe.theta - theta_L, pi / 2),
                   theta_lk = modulo2(theta_L - (spline_d1(ek.spline,
       kp.s_chord_kick) + ek.theta_chord), pi / 2),
                   s_chord_source = t)))
-  return k, t
 end
 
 """

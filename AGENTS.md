@@ -746,6 +746,13 @@ documentation: the `CSRSettings` docstring.
   reference angle for the whole line (prefix sums) lost precision near straights (2.8e-5 in
   image tables on ESR). Falls back to the element loop for `bmad_compat`, backsteps and angles
   near π/2.
+- Image tables (`bin_integrate`, i.e. not `bmad_compat`): the hat moments are integrated
+  over the source position (`image_interval_moments`: lattice element by element, the
+  infinite drifts by distance), not the lag: the lag-domain Simpson (kept as
+  `image_interval_moments_lag`, used for zero-length elements) missed the forward-cone
+  spikes and the cancellation of wiggler elements (~1e-4 of each): a parallel-plate
+  wiggler had Re Z of 361/529 Ω below the cutoff (80/158 periods), now 0.3/0.6 Ω at
+  k = 5 /m. Element tolerance 1e-8 relative to its own integral.
 - Geometry: one cubic chord spline per element. Validated against Saldin et al., NIM A 398
   (1997) 373 and Sagan et al., PRST-AB 12, 040703 (2009) (kernels to the papers' own
   approximation error; shielded steady state 0.15-0.43%): the spline adds no measurable error
