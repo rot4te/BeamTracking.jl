@@ -753,6 +753,16 @@ documentation: the `CSRSettings` docstring.
   spikes and the cancellation of wiggler elements (~1e-4 of each): a parallel-plate
   wiggler had Re Z of 361/529 Ω below the cutoff (80/158 periods), now 0.3/0.6 Ω at
   k = 5 /m. Element tolerance 1e-8 relative to its own integral.
+- Wiggler tests (`test/csr/wiggler_test.jl`, lattices `test/lattices/wigglers.jl` from the
+  papers, helpers in `test/csr/utils.jl`): Wu et al. (2003) G(ζ) and its long-range mean
+  (low-frequency Re Z), the far-field lobe vs Stupakov & Zhou (2010), the code's work over
+  wiggler + 1 km drift vs the far-field radiated energy (`farfield_ReZ`, Jackson 14.67), the
+  1D kernel vs the exact Liénard–Wiechert field, and the plate resonance. Findings: theory
+  ∝ θ0² must use the model orbit's own K (`wiggler_K_eff`, 0.997 K at 32 pieces per period;
+  0.95 K at 8); S&Z's free-space formula (v_z = c) gives only the wide-angle lobe, the code
+  matches the full far field; between plates the resonance needs many image layers (cooler,
+  20 periods: 16/32/64/128 layers 11.72/11.37/11.24/11.193 GHz vs S&Z 11.191). Open: k = 500
+  /m 4% above the far field (cooler), resonance peak height 6.5% above S&Z.
 - Geometry: one cubic chord spline per element. Validated against Saldin et al., NIM A 398
   (1997) 373 and Sagan et al., PRST-AB 12, 040703 (2009) (kernels to the papers' own
   approximation error; shielded steady state 0.15-0.43%): the spline adds no measurable error
