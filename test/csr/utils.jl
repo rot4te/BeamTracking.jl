@@ -1,19 +1,13 @@
 # Test utilities (the kick on plain arrays, csr_kick!, at the end).
 
 using AtomicAndPhysicalConstants
-
-"Composite Simpson rule with `n` (even) intervals."
-function simpson(f, a, b, n)
-  h = (b - a) / n
-  return h / 3 * (f(a) + f(b) + 4 * sum(f(a + (2k - 1) *
-      h) for k in 1:n÷2) + 2 * sum(f(a + 2k * h) for k in 1:n÷2-1))
-end
+using QuadGK: quadgk, gauss
 
 gaussian(z, sigma) = exp(-z^2 / (2sigma^2)) / (sqrt(2pi) * sigma)
 dgaussian(z, sigma) = -z / sigma^2 * gaussian(z, sigma)
 
 """
-    steady_state_dpz_ds(z, dlambda, rho, N, gamma; u_max, n = 4000)
+    steady_state_dpz_ds(z, dlambda, rho, N, gamma; u_max)
 
 Steady-state 1D CSR energy change per unit length, as a relative
 momentum change for electrons:
@@ -23,11 +17,11 @@ momentum change for electrons:
 
 with `λ` normalised to 1 and `z > 0` towards the head. The integral
 is evaluated with `z - z' = u^(3/2)`, which removes the singularity:
-`∫ … = (3/2) ∫₀^∞ λ'(z - u^(3/2)) du`.
+`∫ … = (3/2) ∫₀^∞ λ'(z - u^(3/2)) du`, by `quadgk` up to `u_max`.
 """
-function steady_state_dpz_ds(z, dlambda, rho, N, gamma; u_max,
-                             n = 4000)
-  integral = 1.5 * simpson(u -> dlambda(z - u^1.5), 0.0, u_max, n)
+function steady_state_dpz_ds(z, dlambda, rho, N, gamma; u_max)
+  integral = 1.5 * first(quadgk(u -> dlambda(z - u^1.5), 0.0, u_max;
+                                rtol = 1e-12))
   return -(2 / cbrt(3)) * N * R_ELECTRON / gamma * rho^(-2/3) *
       integral
 end
@@ -63,8 +57,9 @@ One CSR kick on plain arrays, as tracking applies it: the Δpz per bin
 of `CSR.csr_binned_kick`, applied by launching the tracking kernel
 `CSR.csr_pz_kick!` on a `Bunch` of the scalar `z` and `pz` (in the
 number type of `pz`; `alive` false is `STATE_LOST`), with the table
-built as `CSR.csr_table` builds it (in the scalar type). Errors if a live particle is
-outside the table (`CSR.count_outside`; the kernel would skip it).
+built as `CSR.csr_table` builds it (in the scalar type). Errors if a
+live particle is outside the table (`CSR.count_outside`; the kernel
+would skip it).
 Returns `CSR.csr_step_result`.
 """
 function csr_kick!(pz, z, q, alive, geom, ix_ele_kick, ds, s_kick,
@@ -94,16 +89,9 @@ end
 # Free-space and wiggler checks (wiggler_test.jl)
 # ---------------------------------------------------------------------
 
-using LinearAlgebra: SymTridiagonal, eigen, dot
+using LinearAlgebra: dot
 
 const Z0_VAC = 376.730313668   # vacuum impedance [Ohm]
-
-"Gauss–Legendre nodes and weights on [-1, 1] (Golub–Welsch)."
-function gauss_legendre(n)
-  J = SymTridiagonal(zeros(n), [i / sqrt(4i^2 - 1) for i in 1:n-1])
-  x, V = eigen(J)
-  return x, 2 .* V[1, :] .^ 2
-end
 
 """
     wiggler_K_eff(line, lambda_w, npiece, gamma)
@@ -149,7 +137,7 @@ doubled (mirror symmetry of the planar orbit). `parts[i, j]`: the
 function farfield_ReZ(line, gamma, ks; nth = 600, nph = 64,
                       n_gauss = 8, bands = ())
   beta = sqrt(1 - 1 / gamma^2)
-  xg, wg = gauss_legendre(n_gauss)
+  xg, wg = gauss(n_gauss)   # Gauss–Legendre on [-1, 1]
   S = Float64[]
   X = Float64[]
   Zp = Float64[]
@@ -362,17 +350,31 @@ function sz_S(q, kw, nu)
   abs(d) < 1e-9 * kw^2 && return (pi * nu / kw)^2 / (4kw^2)
   return sin(pi * nu * q / kw)^2 / d^2
 end
-"F of Eq. (32) in free space (the a, b → ∞ limit of the mode sum)."
-sz_F_free(k, kw, nu; n = 200_000) =
-  kw^2 * k / (8pi) * simpson(q -> sz_S(q, kw, nu), 0.0, k, n)
-"F of Eq. (32) between parallel plates of full gap `b` (a → ∞)."
-function sz_F_plates(k, kw, nu, b; nphi = 4000)
+"""
+F of Eq. (32) in free space (the a, b → ∞ limit of the mode sum), by
+`quadgk` with a break at the peak q = kw.
+"""
+function sz_F_free(k, kw, nu)
+  pts = kw < k ? (0.0, kw, k) : (0.0, k)
+  return kw^2 * k / (8pi) *
+         first(quadgk(q -> sz_S(q, kw, nu), pts...; rtol = 1e-12))
+end
+"""
+F of Eq. (32) between parallel plates of full gap `b` (a → ∞); per
+mode by `quadgk` over φ with a break at the peak, k − K cos φ = kw
+(rtol 1e-10 there was off by 1.2e-6 once at 158 periods; 1e-12:
+4e-13).
+"""
+function sz_F_plates(k, kw, nu, b)
   s = 0.0
   for n2 in 1:2:10_000
     ky = pi * n2 / b
     ky >= k && break
     K = sqrt(k^2 - ky^2)
-    s += simpson(p -> sz_S(k - K * cos(p), kw, nu), 0.0, pi / 2, nphi)
+    c = (k - kw) / K
+    pts = 0 < c < 1 ? (0.0, acos(c), pi / 2) : (0.0, pi / 2)
+    s += first(quadgk(p -> sz_S(k - K * cos(p), kw, nu), pts...;
+                      rtol = 1e-12))
   end
   return kw^2 * k / (2pi * b) * s
 end

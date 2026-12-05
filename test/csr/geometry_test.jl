@@ -48,8 +48,8 @@ using StaticArrays: SVector
                               2.0, 0.0),
                              (SVector(0.0, 0.0, 0.0, 0.01), 0.5, 1.5,
                               -2e-3))
-      quad = simpson(s -> (c[2] + 2c[3] * s + 3c[4] * s^2 - dth)^2 /
-                     2, s0, s1, 2000)
+      quad = first(quadgk(s -> (c[2] + 2c[3] * s + 3c[4] * s^2 -
+                                dth)^2 / 2, s0, s1; rtol = 1e-14))
       @test dspline_len(s0, s1, c, dth) ≈ quad rtol = 1e-12
       # Bmad form differs only in the s⁴ term: 9c₃² instead of
       # 9c₃²/5
@@ -77,8 +77,8 @@ using StaticArrays: SVector
                               (SVector(0.0, 0.05, -0.3, 0.2), 0.1,
                                0.4, 1e-7)), dth in (0.01, -0.8)
       xp(s) = CSR.spline_d1(c, s)
-      quad = simpson(s -> sqrt(1 + xp(s)^2) - cos(dth) - xp(s) *
-                     sin(dth), s0, s1, 2000)
+      quad = first(quadgk(s -> sqrt(1 + xp(s)^2) - cos(dth) -
+                          xp(s) * sin(dth), s0, s1; rtol = 1e-14))
       @test CSR.path_excess(s0, s1, c,
                                    dth) ≈ quad rtol = rtol
       @test CSR.path_excess(s1, s0, c,
