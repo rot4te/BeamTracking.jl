@@ -96,6 +96,38 @@ using .CSR: csr_kick_point, csr_kick1, s_source_calc, ddz_calc_csr,
                         3 rtol = 1e-2
   end
 
+  @testset "First bin outside the kick element: adaptive quadrature" begin
+    # Rest of bin 1 (I_csr_integral, from the lag of the kick element's
+    # entrance) on a short line (drift, bend, straight, reverse bend,
+    # drift), γ = 100, kick 0.1 m into the reverse bend, bin 0.3 mm,
+    # against quadgk (rtol 1e-12), relative to ∫|I_csr|. Measured
+    # 1.1e-13. Control: 16 Simpson intervals in t (the previous rule):
+    # 2.6e-2.
+    g5 = CSRGeometry([0.1, 0.3, 0.2, 0.2, 0.2],
+                     [0.0, 1.0, 0.0, -0.5, 0.0], zeros(6, 6))
+    kp5 = csr_kick_point(g5, 4, 0.1, 100.0)
+    k5 = csr_kick1(g5, kp5)
+    ke = convert(typeof(k5), merge(k5, (; ix_ele_source = 4,
+                                        dz_particles = 0.0)))
+    ke, zz = CSR.ddz_calc_csr(ke, 0.0, g5, kp5)
+    k0 = convert(typeof(ke), merge(ke, (; dz_particles = zz)))
+    z1 = 3e-4
+    function f5(t)
+      k = convert(typeof(k0), merge(k0, (; dz_particles = t^3)))
+      k, _ = s_source_calc(k, g5, kp5)
+      return CSR.I_csr_value(k, kp5) * 3t^2
+    end
+    t0, t1 = cbrt(zz), cbrt(z1)
+    ref = first(quadgk(f5, t0, t1; rtol = 1e-12, maxevals = 10^7))
+    absint = first(quadgk(t -> abs(f5(t)), t0, t1; rtol = 1e-8))
+    v = CSR.I_csr_integral(zz, z1, g5, kp5; k0)
+    @test abs(v - ref) / absint < 1e-10
+    h = (t1 - t0) / 16
+    s16 = h / 3 * sum((j == 0 || j == 16 ? 1 : isodd(j) ? 4 : 2) *
+                      f5(t0 + j * h) for j in 0:16)
+    @test abs(s16 - ref) / absint > 1e-3
+  end
+
   @testset "First-bin integral vanishes on a straight line" begin
     # Closed form with exact retardation; with 2γ² in the log it was
     # 1/(4γ⁴) (diagnostics/first_bin_straight.jl)

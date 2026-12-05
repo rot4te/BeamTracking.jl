@@ -114,20 +114,215 @@ function I_csr_calc(k::NamedTuple, geom::CSRGeometry, kp::NamedTuple)
   return convert(typeof(k), merge(k, (; I_csr, I_int_csr)))
 end
 
-"""
-    I_csr_integral(z0, z1, geom, kp; n = 16, k0 = nothing)
+# Bin integrals of I_csr: Gauss-Legendre panels in t = u^(1/3)
+# between breakpoint lags (forward-cone peaks, element boundaries).
 
-`∫ I_csr(u) du` from `z0` to `z1` by composite Simpson in `t =
-u^(1/3)`, which makes the near-field `u^(-1/3)` behaviour smooth. Each
-node needs its own source-point solve, started in the kick element.
-`k0`: the source at `z0`, if known (then not searched).
+"""Samples per element in the search for forward-cone peaks
+(`csr_peak_breaks!`)."""
+const CSR_BREAK_NSAMPLE = 16
+
+"""Bracket width of a located peak, relative to the element's chord
+length (`csr_peak_breaks!`)."""
+const CSR_BREAK_STOL = 1e-3
+
+"""A minimum of `|theta_sl|` counts as a peak below this many
+`1/gamma` (`csr_peak_breaks!`)."""
+const CSR_BREAK_THETA = 3
+
+"""Gauss-Legendre nodes and weights on [-1, 1], 4 and 8 points
+(`I_csr_gl`)."""
+const GL4 = map(Tuple, gauss(4))
+const GL8 = map(Tuple, gauss(8))
+
+"""Bins `2:CSR_GL8_LAST` are integrated with `GL8`, later bins with
+`GL4` (`csr_bin_quadrature_kernel!`)."""
+const CSR_GL8_LAST = 4
+
+"""Tolerance of the adaptive integral of bin 1 (`I_csr_integral`),
+relative to the integral of `|I_csr|` over its range."""
+const CSR_BIN1_RTOL = 1e-8
+
+"""
+    csr_lag_theta(k, ix, s, geom, kp) -> (u, theta_sl)
+
+Lag `u` [m] of a source at chord position `s` of lattice element
+`ix` and the angle `theta_sl` there (`ddz_calc_csr` with target lag
+0). No source search.
+
+# Arguments
+- `k`: work struct (`csr_kick1`), a template.
+- `ix`: element index in `1:length(geom.ele)`.
+- `s`: chord position [m] in element `ix`.
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+"""
+@inline function csr_lag_theta(k, ix, s, geom, kp)
+  k = convert(typeof(k), merge(k, (; ix_ele_source = ix,
+                                   dz_particles = zero(k.L))))
+  k, u = ddz_calc_csr(k, s, geom, kp)
+  return u, k.theta_sl
+end
+
+"""
+    csr_peak_breaks!(br, k, ix, geom, kp) -> br
+
+Appends to `br` the lags of the forward-cone peaks of `I_csr` from
+sources in element `ix`: the zeros of
+`theta_sl` and its minima of `|theta_sl| < CSR_BREAK_THETA/gamma`
+without a sign change. Found from `CSR_BREAK_NSAMPLE` intervals of
+the whole element (a grid independent of the lag range, so that the
+tables do not depend on the block count), by
+bisection (zeros) or golden section (minima) to `CSR_BREAK_STOL`
+times the element's chord length. A sign change of `theta_sl` where
+`|theta_sl|` stays large (a fold of `modulo2`) is not a peak.
+
+# Arguments
+- `br`: vector of lags [m] (appended to).
+- `k`: work struct (`csr_kick1`), a template.
+- `ix`: element index in `1:length(geom.ele)`.
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+"""
+function csr_peak_breaks!(br, k, ix, geom, kp)
+  n = CSR_BREAK_NSAMPLE
+  L = geom.ele[ix].L_chord
+  L > 0 || return br
+  a, b = zero(L), L
+  tol = max(CSR_BREAK_STOL * L, 4eps(max(L, one(L))))
+  lim = CSR_BREAK_THETA / kp.gamma
+  th(s) = csr_lag_theta(k, ix, s, geom, kp)[2]
+  h = (b - a) / n
+  sm = s0 = a
+  tm = t0 = th(a)
+  for j in 1:n
+    s1 = j == n ? b : a + j * h
+    t1 = th(s1)
+    if sign(t0) != sign(t1)
+      lo, hi, tl = s0, s1, t0
+      while hi - lo > tol
+        m = (lo + hi) / 2
+        t = th(m)
+        sign(t) == sign(tl) ? (lo = m; tl = t) : (hi = m)
+      end
+      u, t = csr_lag_theta(k, ix, (lo + hi) / 2, geom, kp)
+      abs(t) < lim && push!(br, u)
+    end
+    # minimum of |theta_sl| at the sample s0 (interior)
+    if j >= 2 && abs(t0) < lim && abs(t0) <= abs(tm) &&
+       abs(t0) <= abs(t1) && sign(tm) == sign(t0) == sign(t1)
+      lo, hi = sm, s1
+      g = (sqrt(5) - 1) / 2
+      x1, x2 = hi - g * (hi - lo), lo + g * (hi - lo)
+      f1, f2 = abs(th(x1)), abs(th(x2))
+      while hi - lo > tol
+        if f1 < f2
+          hi, x2, f2 = x2, x1, f1
+          x1 = hi - g * (hi - lo)
+          f1 = abs(th(x1))
+        else
+          lo, x1, f1 = x1, x2, f2
+          x2 = lo + g * (hi - lo)
+          f2 = abs(th(x2))
+        end
+      end
+      push!(br, csr_lag_theta(k, ix, (lo + hi) / 2, geom, kp)[1])
+    end
+    sm, tm = s0, t0
+    s0, t0 = s1, t1
+  end
+  return br
+end
+
+"""
+    csr_wake_breaks(k, z0, z1, geom, kp) -> br
+
+Sorted breakpoint lags [m] for the integral of `I_csr` from `z0` to
+`z1`: the forward-cone peaks of every lattice element in the source
+range (`csr_peak_breaks!`, whole elements) and their entrances.
+`I_csr` is smooth between them. Contains lags outside `(z0, z1)`
+(`I_csr_gl` skips them). No breakpoints in the infinite drifts.
+
+# Arguments
+- `k`: work struct (`csr_kick1`) whose `ix_ele_source` starts the
+  source searches for `z0` and `z1`.
+- `z0`, `z1`: lag bounds [m], `0 < z0 < z1`.
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+"""
+function csr_wake_breaks(k::NamedTuple, z0, z1, geom::CSRGeometry,
+                         kp::NamedTuple)
+  br = typeof(k.L)[]
+  k0 = convert(typeof(k), merge(k, (; dz_particles = z0)))
+  k0, _ = s_source_calc(k0, geom, kp)
+  k1 = convert(typeof(k), merge(k0, (; dz_particles = z1)))
+  k1, _ = s_source_calc(k1, geom, kp)
+  for ix in max(k1.ix_ele_source, 1):min(k0.ix_ele_source,
+                                         length(geom.ele))
+    push!(br, csr_lag_theta(k, ix, zero(k.L), geom, kp)[1])
+    csr_peak_breaks!(br, k, ix, geom, kp)
+  end
+  return unique!(sort!(br))
+end
+
+"""
+    I_csr_gl(k, z0, z1, br, geom, kp, rule) -> (k, integral)
+
+`∫ I_csr(u) du` from `z0` to `z1` in `t = u^(1/3)` (which makes the
+near-field `u^(-1/3)` behaviour smooth), by the Gauss-Legendre rule
+`rule` on each panel between the breakpoints `br` in `(z0, z1)`. Each source
+search starts at the previous node's source (nodes in increasing
+lag); searches end in the same element whatever the start element.
+
+# Arguments
+- `k`: work struct (`csr_kick1`) describing a source at a lag
+  `≤ z0`, from `csr_kick1` or a previous call.
+- `z0`, `z1`: lag bounds [m].
+- `br`: sorted breakpoint lags [m] (`csr_wake_breaks`).
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+- `rule`: `(nodes, weights)` on [-1, 1] (`GL4`, `GL8`).
+
+# Returns
+- `(k, integral)`: the work struct of the last node (a warm start
+  for lags above it) and the integral.
+"""
+function I_csr_gl(k::NamedTuple, z0, z1, br, geom::CSRGeometry,
+                  kp::NamedTuple, rule)
+  x, w = rule
+  i = searchsortedlast(br, z0) + 1
+  t0 = cbrt(z0)
+  acc = zero(k.L)
+  while true
+    last = i > length(br) || br[i] >= z1
+    t1 = last ? cbrt(z1) : cbrt(br[i])
+    h = (t1 - t0) / 2
+    for j in eachindex(x)
+      t = t0 + h * (1 + x[j])
+      k = convert(typeof(k), merge(k, (; dz_particles = t^3)))
+      k, _ = s_source_calc(k, geom, kp)
+      acc += h * w[j] * I_csr_value(k, kp) * 3t^2
+    end
+    last && break
+    t0 = t1
+    i += 1
+  end
+  return k, acc
+end
+
+"""
+    I_csr_integral(z0, z1, geom, kp; k0 = nothing)
+
+`∫ I_csr(u) du` from `z0` to `z1` (the part of bin 1 outside the kick
+element, `I_csr_calc`) in `t = u^(1/3)`, by adaptive Gauss-Kronrod
+(`quadgk`) on each panel between the breakpoints of
+`csr_wake_breaks`, to `CSR_BIN1_RTOL` times `∫ |I_csr| du` (estimated
+by `GL8` on the panels). The first source search starts at `k0` (or
+in the kick element), each later one at the previous node's source.
 
 # Arguments
 - `z0`, `z1`: lag bounds [m].
 - `geom`: centroid geometry, from `CSRGeometry`.
 - `kp`: kick point, from `csr_kick_point`.
-- `n = 16`: number of Simpson intervals in `t` (must be even; not
-  checked).
 - `k0 = nothing`: `nothing` or a `csr_kick1` describing the source at
   `z0` (`I_csr_calc` passes the source at the kick element's
   entrance, from `ddz_calc_csr`).
@@ -136,76 +331,35 @@ node needs its own source-point solve, started in the kick element.
 - the integral (a number).
 """
 function I_csr_integral(z0, z1, geom::CSRGeometry, kp::NamedTuple;
-                        n = 16, k0 = nothing)
+                        k0 = nothing)
+  k = k0 === nothing ? csr_kick1(geom, kp) : k0
+  br = csr_wake_breaks(k, z0, z1, geom, kp)
+  # each search starts at the previous node's source (the search walks
+  # either way; the result does not depend on the start element)
+  kc = Ref(k)
   function f(t)
-    k, _ = s_source_calc(csr_kick1(geom, kp; dz_particles = t^3), geom,
-                         kp)
-    return I_csr_value(k, kp) * 3t^2
+    kk = convert(typeof(k), merge(kc[], (; dz_particles = t^3)))
+    kk, _ = s_source_calc(kk, geom, kp)
+    kc[] = kk
+    return I_csr_value(kk, kp) * 3t^2
   end
-  t0 = cbrt(z0)
-  t1 = cbrt(z1)
-  h = (t1 - t0) / n
-  acc = (k0 === nothing ? f(t0) : I_csr_value(k0, kp) * 3t0^2) + f(t1)
-  for j in 1:n-1
-    acc += (isodd(j) ? 4 : 2) * f(t0 + j * h)
+  ts = [cbrt(z0); cbrt.(filter(u -> z0 < u < z1, br)); cbrt(z1)]
+  x, w = GL8
+  scale = zero(k.L)
+  for j in 1:length(ts)-1
+    h = (ts[j+1] - ts[j]) / 2
+    for i in eachindex(x)
+      scale += h * w[i] * abs(f(ts[j] + h * (1 + x[i])))
+    end
   end
-  return acc * h / 3
-end
-
-"""
-    I_csr_quadrature(k, z0, z1, geom, kp, n; f0 = nothing)
-        -> (k, integral, f1)
-
-As `I_csr_integral`, with each source search starting where the
-previous one ended (from `k`; nodes in increasing order). Searches end
-in the same element whatever the start element, so the result does not
-depend on the warm start. Returns the work struct after the last node,
-for the next warm start, and the integrand at the last node, which is
-the first node of the next bin (`f0`), so that node is not solved
-again (the same value: same lag, same search result).
-
-# Arguments
-- `k`: work struct (`csr_kick1`) whose `ix_ele_source` starts the
-  first search, from `csr_kick1` or a previous call.
-- `z0`, `z1`: lag bounds [m].
-- `geom`: centroid geometry, from `CSRGeometry`.
-- `kp`: kick point, from `csr_kick_point`.
-- `n`: number of Simpson intervals in `t = u^(1/3)` (must be even;
-  not checked; callers: `N_BIN_QUAD`).
-- `f0`: `nothing`, or the integrand `I_csr_value * 3t^2` at `t =
-  cbrt(z0)` (`f1` of the call for the bin ending at `z0`); `k` must
-  then describe that node's source.
-
-# Returns
-- `(k, integral, f1)`: the work struct after the last node,
-  `∫ I_csr(u) du` from `z0` to `z1`, and the integrand at `t =
-  cbrt(z1)`.
-"""
-function I_csr_quadrature(k::NamedTuple, z0, z1, geom::CSRGeometry,
-                          kp::NamedTuple, n; f0 = nothing)
-  t0 = cbrt(z0)
-  h = (cbrt(z1) - t0) / n
+  scale > 0 || return zero(k.L)
+  atol = CSR_BIN1_RTOL * scale / (length(ts) - 1)
   acc = zero(k.L)
-  f1 = acc
-  for j in 0:n
-    if j == 0 && f0 !== nothing
-      acc += f0
-      continue
-    end
-    t = j == n ? cbrt(z1) : t0 + j * h
-    k = convert(typeof(k), merge(k, (; dz_particles = t^3)))
-    k, _ = s_source_calc(k, geom, kp)
-    I = I_csr_value(k, kp)
-    if j == 0 || j == n
-      f = I * 3t^2
-      j == n && (f1 = f)
-      acc += f
-    else
-      # (w I) 3t², as before the end nodes were shared (bitwise)
-      acc += (isodd(j) ? 4 : 2) * I * 3t^2
-    end
+  for j in 1:length(ts)-1
+    acc += first(quadgk(f, ts[j], ts[j+1]; atol, rtol = 0,
+                        maxevals = 10^5))
   end
-  return k, acc * h / 3, f1
+  return acc
 end
 
 """
@@ -270,13 +424,14 @@ function csr_trapezoid_kernel!(j, I_int, I_csr, dz)
 end
 
 """
-    csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_lag, n_quad)
+    csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_lag)
 
 Bins i ≥ 2 by quadrature: block `b` of `n_lag` consecutive bins (the
-blocks run in parallel, `csr_wake_table`) (bin i is block element i - 1); the source search is
-warm-started from node to node and bin to bin within a block, and a
-bin's first node is the previous bin's last (`I_csr_quadrature`'s
-`f0`).
+blocks run in parallel, `csr_wake_table`; bin i is block element
+i - 1). The breakpoints of the block's lag range are found once
+(`csr_wake_breaks`); each bin is integrated by `I_csr_gl`, with
+`GL8` for bins `2:CSR_GL8_LAST` and `GL4` after, the source search
+warm-started from node to node and bin to bin.
 
 # Arguments
 - `I_int`: bin integrals (modified for `i ≥ 2`), from
@@ -285,16 +440,20 @@ bin's first node is the previous bin's last (`I_csr_quadrature`'s
 - `kp`: kick point, from `csr_kick_point`.
 - `dz`: bin width [m]; bin `i` spans lags `(i - 1) dz` to `i dz`.
 - `n_lag`: bins per work item.
-- `n_quad`: Simpson intervals per bin (`csr_wake_table`:
-  `N_BIN_QUAD`), passed to `I_csr_quadrature`.
 """
-function csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_lag,
-                                    n_quad)
+function csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_lag)
   k = csr_kick1(geom, kp)
-  f = nothing
-  for i in (b - 1) * n_lag + 2:min(b * n_lag + 1, length(I_int))
-    k, v, f = I_csr_quadrature(k, (i - 1) * dz, i * dz, geom, kp,
-                               n_quad; f0 = f)
+  i0 = (b - 1) * n_lag + 2
+  i1 = min(b * n_lag + 1, length(I_int))
+  i1 >= i0 || return nothing
+  br = csr_wake_breaks(k, (i0 - 1) * dz, i1 * dz, geom, kp)
+  for i in i0:i1
+    z0, z1 = (i - 1) * dz, i * dz
+    if i <= CSR_GL8_LAST
+      k, v = I_csr_gl(k, z0, z1, br, geom, kp, GL8)
+    else
+      k, v = I_csr_gl(k, z0, z1, br, geom, kp, GL4)
+    end
     @inbounds I_int[i] = v
   end
   return nothing

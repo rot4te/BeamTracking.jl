@@ -145,14 +145,6 @@ struct CSRBins{T,V<:AbstractVector,W<:AbstractVector}
 end
 
 """
-    N_BIN_QUAD
-
-Simpson intervals per bin in `u^(1/3)` for `all_bin_quadrature` (9
-nodes per bin).
-"""
-const N_BIN_QUAD = 8
-
-"""
     CSRSettings(; n_bin = 40, particle_bin_span = 2,
                 n_shield_images = 0, beam_chamber_height = 0.0,
                 image_sum_order = 8, all_bin_quadrature = true,

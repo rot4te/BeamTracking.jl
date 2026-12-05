@@ -69,9 +69,10 @@ search raises errors and recurses (adaptive quadrature). The tables
 are in `table_type(geom, kp, dz)`.
 
 `I_int` for bins `i ≥ 2`: trapezoid in `I_csr`, or with
-`all_bin_quadrature` Simpson in `u^(1/3)` with 8 intervals (9 nodes)
-per bin (`I_csr_quadrature`; 8 new source solves per bin, the first
-node being the previous bin's last, in blocks as above).
+`all_bin_quadrature` 4-point Gauss-Legendre in `u^(1/3)` on each
+panel between breakpoints at the forward-cone peaks and element
+entrances of the sources (`csr_bin_quadrature_kernel!`, in blocks as
+above).
 
 # Arguments
 - `geom`: centroid geometry, from `CSRGeometry`.
@@ -102,8 +103,7 @@ function csr_wake_table(geom::CSRGeometry, kp::NamedTuple, dz,
     if all_bin_quadrature
       n_q = cld(n_bin - 1, min(n_bin - 1, n_block))
       csr_blocks(cld(n_bin - 1, n_q)) do b
-        csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_q,
-                                   N_BIN_QUAD)
+        csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_q)
       end
     else
       for j in 1:n_bin-1

@@ -753,6 +753,19 @@ documentation: the `CSRSettings` docstring.
   spikes and the cancellation of wiggler elements (~1e-4 of each): a parallel-plate
   wiggler had Re Z of 361/529 Ω below the cutoff (80/158 periods), now 0.3/0.6 Ω at
   k = 5 /m. Element tolerance 1e-8 relative to its own integral.
+- Free-space wake bins (not `bmad_compat`; `wake.jl`): integrated in t = u^(1/3) between
+  breakpoints at the forward-cone peaks of `I_csr` (zeros of θ_sl and minima of |θ_sl| <
+  3/γ; 16 samples per element, brackets 1e-3 L_chord) and at element entrances (kinks of
+  the integrand). Bin 1's rest (`I_csr_integral`) by `quadgk` to 1e-8 of ∫|I_csr|, bins 2-4
+  by GL8, later bins by GL4 (user decision, Dec 5 2026; QuadGK is a runtime dependency).
+  The previous 8-interval Simpson missed the peaks: cooler wiggler at dz = 20 µm, bins off
+  by 1-5e-2 of the largest bin and bin 1 by 2.4e-2, wiggler-only Re Z 1-2% and dependent on
+  the window; drift after a reverse bend (γ 100, 0.3 mm bins) up to 18%. Remaining there:
+  7e-4 in one bin with GL8 (a peak narrower than its panels). The peak search samples whole
+  elements: sampling only the part inside a block's lag range made tables depend on the
+  thread count (5e-5; the block-count test has that case now). Source searches warm-start
+  at the previous node, also inside `quadgk` (the search walks either way; bitwise equal,
+  bin 1 2-8x faster). Cost: far-field wiggler test pass 30.0 -> 40.5 s at -t1.
 - Wiggler tests (`test/csr/wiggler_test.jl`, lattices `test/lattices/wigglers.jl` from the
   papers, helpers in `test/csr/utils.jl`): Wu et al. (2003) G(ζ) and its long-range mean
   (low-frequency Re Z), the far-field lobe vs Stupakov & Zhou (2010), the code's work over

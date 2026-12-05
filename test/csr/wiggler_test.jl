@@ -104,7 +104,7 @@ end
   # drift after it (frozen bunch) equals the energy radiated to
   # infinity (Re Z = (π/q²) dW/dω). Cooler wiggler (Blednykh2022_Fig2,
   # 20 of 158 periods). Window [-0.04, 0.01] m, dz = 20 µm. Measured
-  # (code/far field - 1): k = 1000: +0.50%, 2000: +1.24% (both within
+  # (code/far field - 1): k = 1000: +0.56%, 2000: +1.33% (both within
   # ~1% of their limits in window, bins and drift elements; k = 500
   # needs a 0.1 m window and stays +4% above: not tested).
   w = Blednykh2022_Fig2(; n_period = 20, after = exit_drifts(1.0))
@@ -116,7 +116,7 @@ end
                  dz = 2e-5, checks = (nw, length(w.line.line)))
   @test abs(r[2, 1] / ff[1] - 1) < 0.007
   @test abs(r[2, 2] / ff[2] - 1) < 0.016
-  # control: the work in the wiggler alone (6% and 11% of the total)
+  # control: the work in the wiggler alone (6.3% and 11% of the total)
   @test all(r[1, :] ./ ff .< 0.2)
 end
 
@@ -127,8 +127,8 @@ end
   # the total work over a wiggler and 1 km of drift (cooler wiggler,
   # 10 periods; coarse drift elements and a 25 mm window: both
   # kernels see the same discretization, so it need not converge).
-  # Measured (LW/1D - 1) at k = 500 / 1000 / 2000: +0.34%, -0.004%,
-  # -0.036%.
+  # Measured (LW/1D - 1) at k = 500 / 1000 / 2000: +0.35%, +0.013%,
+  # -0.004%.
   w = Blednykh2022_Fig2(; n_period = 10, after = exit_drifts(4.0))
   ks = (500.0, 1000.0, 2000.0)
   rtol = (0.005, 2e-4, 6e-4)
@@ -137,9 +137,52 @@ end
   r1 = frozen_ReZ(w.line, w.E, w.species, ks; kw...)
   rl = frozen_ReZ(w.line, w.E, w.species, ks; y_lw = 1e-5, kw...)
   @test all(abs.(rl[2, :] ./ r1[2, :] .- 1) .< rtol)
-  # control: at the wiggler exit the two kernels differ (+31%, +4.1%,
-  # +0.70%): they agree in the radiated total, not locally
+  # control: at the wiggler exit the two kernels differ (+32%, +4.5%,
+  # +1.06%): they agree in the radiated total, not locally
   @test all(abs.(rl[1, :] ./ r1[1, :] .- 1) .> 10 .* rtol)
+end
+
+@testset "Wake bins at forward-cone peaks" begin
+  # Cooler wiggler (20 periods + exit drifts), dz = 20 µm: across one
+  # bin the source sweeps up to ~60 elements and several forward-cone
+  # peaks (γθ_sl from -9 to +8). Bins 2:30 against quadgk in t =
+  # u^(1/3) (rtol 1e-10), relative to the largest of them. Measured:
+  # kick 160 (in the wiggler) 2.1e-7, kick 660 (in the drift after
+  # it) 1.8e-6. The tables do not depend on the block count (the peak
+  # search samples whole elements). Control: 8 Simpson intervals per
+  # bin without breakpoints (the previous rule): 3.6e-2, 2.2e-2.
+  w = Blednykh2022_Fig2(; n_period = 20, after = exit_drifts(1.0))
+  bun = Bunch(zeros(1, 6), nothing, ones(1); species = w.species,
+              p_over_q_ref = w.line.line[1].p_over_q_ref)
+  gw = CSR.csr_setup(CSRSettings(; n_bin = 40), bun, w.line).geom
+  gam = w.E / massof(w.species)
+  dz, nb = 2e-5, 30
+  for (ix, tol) in ((160, 3e-7), (660, 2.5e-6))
+    kp = CSR.csr_kick_point(gw, ix, 0.0, gam)
+    tabs = [CSR.csr_wake_table(gw, kp, dz, nb; n_block,
+                               all_bin_quadrature = true)[2]
+            for n_block in (1, 7, nb)]
+    @test tabs[2] == tabs[1]
+    @test tabs[3] == tabs[1]
+    k0 = CSR.csr_kick1(gw, kp)
+    function fw(t)
+      k = convert(typeof(k0), merge(k0, (; dz_particles = t^3)))
+      k, _ = CSR.s_source_calc(k, gw, kp)
+      return CSR.I_csr_value(k, kp) * 3t^2
+    end
+    tb = [(cbrt((i - 1) * dz), cbrt(i * dz)) for i in 2:nb]
+    ref = [first(quadgk(fw, t0, t1; rtol = 1e-10, maxevals = 10^6))
+           for (t0, t1) in tb]
+    sc = maximum(abs, ref)
+    @test maximum(abs, tabs[1][2:end] - ref) / sc < tol
+    function simpson8(t0, t1)
+      h = (t1 - t0) / 8
+      return h / 3 * sum((j == 0 || j == 8 ? 1 : isodd(j) ? 4 : 2) *
+                         fw(t0 + j * h) for j in 0:8)
+    end
+    @test maximum(abs, [simpson8(t0, t1) for (t0, t1) in tb] - ref) /
+          sc > 1e3 * tol
+  end
 end
 
 @testset "Plate resonance vs Blednykh et al. (2022), S&Z (2010)" begin
