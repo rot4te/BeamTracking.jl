@@ -66,8 +66,8 @@ include("kernels/spin.jl")
 include("kernels/transforms.jl")
 include("kernels/integrators.jl")
 include("kernels/ibs_kick.jl")
-# Standalone 1D CSR solver (no Beamlines; the tracking glue is in
-# ext/BeamTrackingBeamlinesExt)
+# 1D CSR solver and tracking layer (src/csr/, src/kernels/csr_kick.jl;
+# only Beamlines unpacking lives in ext/BeamTrackingBeamlinesExt/)
 include("csr/types.jl")
 include("csr/scalar.jl")
 include("kernels/implicit.jl")
@@ -80,8 +80,8 @@ include("kernels/runge_kutta.jl")
 
 include("utils/find_stuff.jl")
 
-# The rest of the CSR solver (after the tracking code, where the
-# extension included it)
+# The rest of the CSR solver and tracking layer (after the tracking
+# code, where the extension included it)
 include("csr/utils/math.jl")
 include("csr/utils/backend.jl")
 include("csr/utils/spline.jl")
@@ -100,6 +100,8 @@ include("csr/kernels/wake.jl")
 include("csr/kernels/image_charges.jl")
 include("csr/kernels/convolve.jl")
 include("csr/kernels/kick.jl")
+include("kernels/csr_kick.jl")
+include("csr/tracking.jl")
 
 # Empty tracking method to be imported+implemented by package extensions
 function track! end

@@ -52,50 +52,6 @@ function csr_ref_exit(f::NamedTuple, L, g, pp, ix = 0)
 end
 
 """
-    macro_weights(bunch)
-
-Real particles per macroparticle as a vector (`weight = nothing`
-means 1), on the host.
-"""
-function macro_weights(bunch)
-  wt = bunch.coords.weight
-  N = size(bunch.coords.v, 1)
-  isnothing(wt) && return ones(N)
-  wt isa Number && return fill(float(wt), N)
-  return Array(float.(wt))
-end
-
-"""
-    bunch_centroid(v, w, alive)
-
-Charge-weighted mean of the live particles' coordinates.
-
-# Arguments
-- `v`: the coordinates (a host array, rows are particles).
-- `w`: weights (`macro_weights`).
-- `alive`: live-particle mask (a host array).
-"""
-function bunch_centroid(v, w, alive)
-  any(alive) || error("CSRSettings: no live particles")
-  wa = w .* alive
-  Beamlines.scalarize(sum(wa)) > 0 ||
-    error("CSRSettings: the live particles have zero total weight")
-  # (lost particles as 0: their coordinates may be NaN or Inf)
-  vl = ifelse.(alive, v, zero(eltype(v)))
-  return vec(sum(vl .* wa; dims = 1)) ./ sum(wa)
-end
-
-"""
-    csr_charges(bunch)
-
-Charges [C] per macroparticle, `weight × |q|`, on the device of the
-particles (`to_backend`).
-"""
-csr_charges(bunch) = to_backend(get_backend(bunch.coords.v),
-  Beamlines.scalarize.(macro_weights(bunch)) .*
-  abs(chargeof(bunch.species; C = true)))
-
-"""
     csr_group(ele, G, context)
 
 Parameter group `G` of `ele` evaluated in `context`, or `nothing` if
@@ -139,23 +95,6 @@ function csr_time_dependent(bl::Beamline)
     end
   end
   return false
-end
-
-"""
-    centroid_bunch(bunch, c0)
-
-Single-particle bunch at `c0` for the centroid orbit, with the
-species, reference and weight number type of `bunch` (weight 1), on
-the host (also for a bunch on a GPU: one particle).
-"""
-function centroid_bunch(bunch, c0)
-  wt = bunch.coords.weight
-  w1 = isnothing(wt) ? nothing : wt isa Number ? one(wt) :
-       fill(one(eltype(wt)), 1)
-  return Bunch(reshape(c0, 1, 6), nothing, w1;
-               species = bunch.species,
-               p_over_q_ref = bunch.p_over_q_ref,
-               t_ref = bunch.t_ref)
 end
 
 """
@@ -211,39 +150,23 @@ function csr_setup(settings::CSRSettings, bunch::Bunch, bl::Beamline;
     f = csr_ref_exit(f, L[i], g[i], pp, i)
     ref_exit[i] = f
   end
-  first_bend = something(findfirst(!iszero, g), n + 1)
-  # (on the device of the particles, for the binning)
-  q = csr_charges(bunch)
 
-  rp = settings.replay
-  if !isnothing(rp)
+  if !isnothing(settings.replay)
     # A replay needs neither the centroid nor the geometry
-    replay_ix = Dict{Tuple{Int,Int},Int}((p.ix, p.k) => i
-      for (i, p) in reverse(collect(enumerate(rp))))
-    return (; settings, geom = nothing, q, first_bend, replay_ix)
+    return csr_init_state(settings, bunch, L, g, ref_exit)
   end
 
   # Centroid orbit (no CSR)
-  # (host arrays, also for a bunch on a GPU)
-  w = macro_weights(bunch)
-  alive = Array(bunch.coords.state) .== BeamTracking.STATE_ALIVE
-  cs = settings.centroid_start
-  c0 = isnothing(cs) ? bunch_centroid(Array(bunch.coords.v), w, alive) :
-       collect(float.(cs))
-  Tc = promote_type(eltype(bunch.coords.v), eltype(c0))
-  eltype(c0) == Tc || (c0 = convert(Vector{Tc}, c0))
-  cb = centroid_bunch(bunch, c0)
+  cb, c0 = csr_centroid_start(settings, bunch)
   centroid = Matrix{Float64}(undef, n + 1, 6)
-  centroid[1, :] = Beamlines.scalarize.(c0)
+  centroid[1, :] = csr_scalar.(c0)
   for (i, ele) in enumerate(line)
     track!(cb, ele; context, notify = false, kwargs...)
     cb.coords.state[1] == BeamTracking.STATE_ALIVE ||
       error("CSRSettings: centroid orbit lost in element $i")
-    centroid[i+1, :] = Beamlines.scalarize.(cb.coords.v[1, :])
+    centroid[i+1, :] = csr_scalar.(cb.coords.v[1, :])
   end
-  geom = CSRGeometry(L, g, ref_exit, centroid;
-                     bmad_compat = settings.bmad_compat)
-  return (; settings, geom, q, first_bend, replay_ix = nothing)
+  return csr_init_state(settings, bunch, L, g, ref_exit, centroid)
 end
 
 """
@@ -264,29 +187,10 @@ of slices).
 - `L_slice`: slice length [m].
 """
 function csr_kicked(st, ele, tm, ix, k, n_slices, L_slice)
-  st = csr_state(st)
-  Beamlines.scalarize(L_slice) > 0 || return false
-  ix >= st.first_bend || return false
-  tm isa SaganCavity && return false
-  st.settings.on(ele)::Bool || return false
-  isnothing(st.replay_ix) && return true
-  i = get(st.replay_ix, (ix, k), 0)
-  i == 0 && return false
-  m = st.settings.replay[i].n_slices
-  m == n_slices || error("CSRSettings: element $ix has $n_slices " *
-    "slice(s), but $m when the kicks were recorded")
-  return true
+  return csr_should_kick(st, ix, k, n_slices, L_slice,
+    () -> !(tm isa SaganCavity) &&
+          csr_state(st).settings.on(ele)::Bool)
 end
-
-"""
-    csr_state(st)
-
-The CSR setup (from `csr_setup`): `st` itself, or the setup in the
-`Ref` `st` that prepared tracking renews at each call
-(`CSRSetupAtCall`).
-"""
-csr_state(st) = st
-csr_state(st::Base.RefValue) = st[]
 
 """
     CSRSetupAtCall(cell, bl, kwargs, full)
