@@ -19,6 +19,8 @@ using GTPSA,
       ForwardDiff
 
 using KernelAbstractions
+import Atomix
+using QuadGK: quadgk, gauss
 
 import GTPSA: sincu, sinhcu
 
@@ -26,7 +28,10 @@ export Species
 export Bunch, State, ParticleView, Time, TimeDependentParam, BatchParam
 export TrackPoint, transforms_out!, transforms_in!
 export track!
-export CSRSettings
+export CSRSettings, CSRGeometry, CSRElementInfo, CSRSegments, CSRBins
+export planar_survey, csr_bin_particles, csr_kick_point,
+       csr_wake_table, csr_image_table, csr_binned_kick,
+       csr_kick_coef, csr_step_result
 
 include("utils/float32.jl")
 include("utils/coord_transforms.jl")
@@ -61,8 +66,10 @@ include("kernels/spin.jl")
 include("kernels/transforms.jl")
 include("kernels/integrators.jl")
 include("kernels/ibs_kick.jl")
-# CSR types (the computation is in the Beamlines extension, ext/BeamTrackingBeamlinesExt/csr)
+# Standalone 1D CSR solver (no Beamlines; the tracking glue is in
+# ext/BeamTrackingBeamlinesExt)
 include("csr/types.jl")
+include("csr/scalar.jl")
 include("kernels/implicit.jl")
 include("kernels/thin.jl")
 include("kernels/fringe.jl")
@@ -72,6 +79,27 @@ include("fields.jl")
 include("kernels/runge_kutta.jl")
 
 include("utils/find_stuff.jl")
+
+# The rest of the CSR solver (after the tracking code, where the
+# extension included it)
+include("csr/utils/math.jl")
+include("csr/utils/backend.jl")
+include("csr/utils/spline.jl")
+include("csr/utils/floor.jl")
+include("csr/utils/chord_coordinates.jl")
+include("csr/utils/root_finding.jl")
+include("csr/utils/image_layers.jl")
+include("csr/utils/kick_setup.jl")
+include("csr/geometry.jl")
+include("csr/binning.jl")
+include("csr/tables.jl")
+include("csr/kick.jl")
+include("csr/kernels/binning.jl")
+include("csr/kernels/source_point.jl")
+include("csr/kernels/wake.jl")
+include("csr/kernels/image_charges.jl")
+include("csr/kernels/convolve.jl")
+include("csr/kernels/kick.jl")
 
 # Empty tracking method to be imported+implemented by package extensions
 function track! end

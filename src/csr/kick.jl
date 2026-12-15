@@ -112,7 +112,7 @@ kernels are converted likewise.
 
 The number inputs `z`, `q`, `geom`, `ds`, `s_kick`, `gamma` and
 `kick_factor` may be ForwardDiff `Dual` or GTPSA TPS: they are
-scalarized (`Beamlines.scalarize`) and the kick is computed in real
+scalarized (`csr_scalar`) and the kick is computed in real
 numbers. Errors unless `ds > 0`, if fewer than `params.n_bin`
 particles are live, `params.bmad_compat` differs from
 `geom.bmad_compat`, or `gamma ≤ 1`; and as `csr_bin_particles`.
@@ -148,11 +148,11 @@ function csr_binned_kick(z::AbstractVector, q::AbstractVector,
                          kick_factor = 1.0)
   z = scalar_array(z)
   q = scalar_array(q)
-  geom = Beamlines.scalarize(geom)
-  ds = Beamlines.scalarize(ds)
-  s_kick = Beamlines.scalarize(s_kick)
-  gamma = Beamlines.scalarize(gamma)
-  kick_factor = Beamlines.scalarize(kick_factor)
+  geom = csr_scalar(geom)
+  ds = csr_scalar(ds)
+  s_kick = csr_scalar(s_kick)
+  gamma = csr_scalar(gamma)
+  kick_factor = csr_scalar(kick_factor)
   ds > 0 || error("csr_binned_kick: ds must be > 0 (got $ds)")
   n_bin = params.n_bin
   params.bmad_compat == geom.bmad_compat || error(

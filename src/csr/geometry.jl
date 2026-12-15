@@ -15,7 +15,7 @@ coordinates `[x px y py z pz]`: row 1 at the start of the lattice, row
 `i+1` at the exit of element `i` (Bmad's `centroid(0:n)`).
 
 `L`, `g`, `centroid` and `ref_start` may hold ForwardDiff `Dual` or
-GTPSA TPS numbers: they are scalarized (`Beamlines.scalarize`), and
+GTPSA TPS numbers: they are scalarized (`csr_scalar`), and
 the geometry holds real numbers.
 
 # Arguments
@@ -42,7 +42,7 @@ function CSRGeometry(L::AbstractVector, g::AbstractVector,
                      bmad_compat::Bool = false)
   L = scalar_array(L)
   g = scalar_array(g)
-  ref_start = map(Beamlines.scalarize, ref_start)
+  ref_start = map(csr_scalar, ref_start)
   return CSRGeometry(L, g, planar_survey(L, g; start = ref_start),
                      centroid; ref_start, bmad_compat)
 end
@@ -76,9 +76,9 @@ function CSRGeometry(L::AbstractVector, g::AbstractVector,
                      bmad_compat::Bool = false)
   L = scalar_array(L)
   g = scalar_array(g)
-  ref_exit = map(f -> map(Beamlines.scalarize, f), ref_exit)
+  ref_exit = map(f -> map(csr_scalar, f), ref_exit)
   centroid = scalar_array(centroid)
-  ref_start = map(Beamlines.scalarize, ref_start)
+  ref_start = map(csr_scalar, ref_start)
   n = length(L)
   length(g) == n && length(ref_exit) == n ||
       error(
@@ -250,7 +250,7 @@ steps, image sign and weight). Errors unless `gamma > 1` (NaN fails).
 
 `geom`, `s_kick`, `gamma`, `y_source` and `kick_factor` may hold
 ForwardDiff `Dual` or GTPSA TPS numbers: they are scalarized
-(`Beamlines.scalarize`), and the kick point holds real numbers.
+(`csr_scalar`), and the kick point holds real numbers.
 
 # Returns
 - named tuple `(; ix_ele_kick, s_kick, s_chord_kick, floor_k, gamma,
@@ -262,11 +262,11 @@ ForwardDiff `Dual` or GTPSA TPS numbers: they are scalarized
 """
 function csr_kick_point(geom::CSRGeometry, ix_ele_kick, s_kick, gamma;
                         y_source = 0.0, kick_factor = 1.0)
-  geom = Beamlines.scalarize(geom)
-  s_kick = Beamlines.scalarize(s_kick)
-  gamma = Beamlines.scalarize(gamma)
-  y_source = Beamlines.scalarize(y_source)
-  kick_factor = Beamlines.scalarize(kick_factor)
+  geom = csr_scalar(geom)
+  s_kick = csr_scalar(s_kick)
+  gamma = csr_scalar(gamma)
+  y_source = csr_scalar(y_source)
+  kick_factor = csr_scalar(kick_factor)
   gamma > 1 || error("csr_kick_point: gamma must be > 1 (got $gamma)")
   e = geom.ele[ix_ele_kick]
   s_chord_kick = s_ref_to_s_chord(s_kick, e; geom.bmad_compat)
@@ -333,55 +333,3 @@ csr_kick1(geom::CSRGeometry{T}, kp; ix_ele_source::Integer = kp.ix_ele_kick,
           dz_particles = 0) where {T} =
   csr_kick1(promote_type(T, typeof(kp.gamma)); ix_ele_source,
             dz_particles)
-
-"""
-    Beamlines.scalarize(e::CSRElementInfo),
-    Beamlines.scalarize(geom::CSRGeometry)
-
-Copy with every number scalarized (`Beamlines.scalarize`: the value
-of a ForwardDiff `Dual`, the scalar part of a GTPSA TPS); `geom`
-itself (no copy) for an `AbstractFloat` number type. Used for
-entry-point scalarization: `csr_kick_point` and `csr_binned_kick`
-apply it to `geom`. The `CSRElementInfo` method
-serves the `CSRGeometry` one. Floor positions (NamedTuples) are
-scalarized field by field (`map(Beamlines.scalarize, f)`).
-
-# Arguments
-- `e`: a `CSRElementInfo` (e.g. `geom.ele[i]`).
-- `geom`: a `CSRGeometry`, from `CSRGeometry`.
-
-# Returns
-- an object of the same struct type with real numbers.
-"""
-Beamlines.scalarize(e::CSRElementInfo) =
-  CSRElementInfo(Beamlines.scalarize(e.L),
-                 Beamlines.scalarize(e.g),
-                 map(Beamlines.scalarize, e.ref_floor0),
-                 map(Beamlines.scalarize, e.ref_floor1),
-                 map(Beamlines.scalarize, e.floor0),
-                 map(Beamlines.scalarize, e.floor1),
-                 Beamlines.scalarize(e.theta_chord),
-                 Beamlines.scalarize(e.L_chord),
-                 Beamlines.scalarize.(e.spline),
-                 Beamlines.scalarize(e.dL_s))
-Beamlines.scalarize(geom::CSRGeometry{<:AbstractFloat}) = geom
-Beamlines.scalarize(geom::CSRGeometry) =
-  CSRGeometry(map(Beamlines.scalarize, geom.start),
-              map(Beamlines.scalarize, geom.ele),
-              geom.bmad_compat)
-
-"""
-    scalar_array(x)
-
-Entry-point scalarization of an array of numbers: `x` itself (no
-copy) for elements of an `AbstractFloat` type, else
-`Beamlines.scalarize(x)` (a new array of the scalarized elements).
-
-# Arguments
-- `x`: array of numbers (e.g. `z`, `q`, `L`, `centroid`).
-
-# Returns
-- an array of real numbers.
-"""
-scalar_array(x::AbstractArray{<:AbstractFloat}) = x
-scalar_array(x::AbstractArray) = Beamlines.scalarize(x)

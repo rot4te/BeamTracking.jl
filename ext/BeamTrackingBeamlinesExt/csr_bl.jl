@@ -1,3 +1,8 @@
+# Beamlines.scalarize of the CSR solver types (csr_scalar in
+# BeamTracking, src/csr/scalar.jl)
+Beamlines.scalarize(e::CSRElementInfo) = BeamTracking.csr_scalar(e)
+Beamlines.scalarize(g::CSRGeometry) = BeamTracking.csr_scalar(g)
+
 # The CSR kick of a slice in its kernel chain (as ibs_kick): the kick
 # table is computed host-side from the bunch at the slice entrance (a
 # PreParameter when preparing, so at the call), then csr_pz_kick!

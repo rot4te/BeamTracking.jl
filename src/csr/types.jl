@@ -129,7 +129,7 @@ Produced by `csr_bin_particles`.
 # Fields
 - `dz`: bin width [m].
 - `z0_edge`: left edge [m] of each bin (the centers:
-  `bin_centers` in the Beamlines extension).
+  `bin_centers`).
 - `charge`: charge [C] deposited in each bin.
 - `n_particle`: particle weight in each bin (sum of the triangle
   overlaps).

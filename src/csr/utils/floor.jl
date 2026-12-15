@@ -54,7 +54,7 @@ curvature `g`, entered at `f` (`s` advances by `L`).
 """
 function advance_floor(f::NamedTuple, L, g)
   angle = g * L
-  if Beamlines.scalarize(angle) == 0
+  if csr_scalar(angle) == 0
     # Angle 0 (g = 0 or L = 0): the general form divides by g. The
     # expansion about angle 0 gives the exact values there.
     dx = -L * angle / 2
@@ -102,7 +102,7 @@ length `L[i]` and reference curvature `g[i]` (zero for straight
 elements). Horizontal plane only.
 
 `L`, `g` and `start` may hold ForwardDiff `Dual` or GTPSA TPS
-numbers: they are scalarized (`Beamlines.scalarize`), and the floor
+numbers: they are scalarized (`csr_scalar`), and the floor
 positions hold real numbers.
 
 # Arguments
@@ -123,7 +123,7 @@ function planar_survey(L::AbstractVector, g::AbstractVector;
                                             theta = 0.0, s = 0.0))
   L = scalar_array(L)
   g = scalar_array(g)
-  start = map(Beamlines.scalarize, start)
+  start = map(csr_scalar, start)
   length(L) == length(g) ||
       error("planar_survey: L and g must have the same length")
   T = float(promote_type(eltype(L), eltype(g), eltype(start.r),

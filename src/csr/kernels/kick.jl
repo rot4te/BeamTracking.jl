@@ -6,7 +6,7 @@
     kick_cell(zp, z_center, dz) -> (i0, inside)
 
 Interpolation cell of a particle at `zp` (`csr_dpz`): `i0` from the
-scalar value of `zp` (`Beamlines.scalarize`; Fortran `int` truncation
+scalar value of `zp` (`csr_scalar`; Fortran `int` truncation
 toward zero, as Bmad), and `inside = true` if `1 ≤ i0 < n_bin` and `r1
 = (zp - z_center[i0]) / dz` lies in `[-0.01, 1.01]`. A non-finite `zp`
 (NaN, ±Inf) or one at least `n_bin + 1` bins from `z_center[1]` gives
@@ -27,7 +27,7 @@ the same cells.
 - `inside::Bool`: `true` if the particle is kicked.
 """
 @inline function kick_cell(zp, z_center, dz)
-  zpp = Beamlines.scalarize(zp)
+  zpp = csr_scalar(zp)
   u = (zpp - z_center[1]) / dz
   # NaN, Inf or far outside the table: outside (trunc(Int, ·) would
   # throw)

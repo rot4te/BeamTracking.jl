@@ -24,7 +24,7 @@ default. Errors unless `gamma > 1`
 - `bmad_compat`: callers pass `params.bmad_compat` (`CSRSettings`).
 
 `gamma` and `ds` may be ForwardDiff `Dual` or GTPSA TPS: they are
-scalarized (`Beamlines.scalarize`), and the prefactor is a real
+scalarized (`csr_scalar`), and the prefactor is a real
 number.
 
 # Returns
@@ -32,8 +32,8 @@ number.
 """
 function csr_kick_coef(species::Species, gamma, ds;
                        bmad_compat::Bool = false)
-  gamma = Beamlines.scalarize(gamma)
-  ds = Beamlines.scalarize(ds)
+  gamma = csr_scalar(gamma)
+  ds = csr_scalar(ds)
   gamma > 1 || error("csr_kick_coef: gamma must be > 1 (got $gamma)")
   rel_mass = massof(species) / M_ELECTRON
   q = chargeof(species)

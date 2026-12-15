@@ -27,7 +27,7 @@ can vary between runs. Other element types are deposited serially on
 the CPU.
 
 `z` and `q` may hold ForwardDiff `Dual` or GTPSA TPS numbers: they
-are scalarized (`Beamlines.scalarize`), and the bins hold real
+are scalarized (`csr_scalar`), and the bins hold real
 numbers.
 
 # Arguments
