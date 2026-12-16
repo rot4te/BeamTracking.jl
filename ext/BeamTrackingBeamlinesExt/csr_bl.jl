@@ -4,7 +4,7 @@
 #   kick kernel, tracking state, kick policy and slice kick tables.
 # - Layer 3 (this file): unpacks Beamlines parameter groups, runs the
 #   Beamline survey and single-particle centroid track! loop, and
-#   wires PreParameter and CSRSetupAtCall into universal! and prepare.
+#   wires CSRSetupAtCall into prepare.
 
 Beamlines.scalarize(e::CSRElementInfo) = csr_scalar(e)
 Beamlines.scalarize(g::CSRGeometry) = csr_scalar(g)
@@ -170,41 +170,6 @@ function csr_setup(settings::CSRSettings, bunch::Bunch, bl::Beamline;
     centroid[i+1, :] = csr_scalar.(cb.coords.v[1, :])
   end
   return csr_init_state(settings, bunch, L, g, ref_exit, centroid)
-end
-
-"""
-    csr_kicked(st, ele, tm, ix, k, n_slices, L_slice) -> Bool
-
-Whether slice `k` of element `ix` gets a CSR kick (`csr_should_kick`
-with `!(tm isa SaganCavity) && settings.on(ele)`).
-
-# Arguments
-- `st`: from `csr_setup` (or a `Ref` of it, `csr_state`).
-- `ele`: the `LatElement`.
-- `tm`: its tracking method.
-- `ix`, `k`, `n_slices`: element index, slice number, number of
-  slices.
-- `L_slice`: slice length [m].
-"""
-function csr_kicked(st, ele, tm, ix, k, n_slices, L_slice)
-  return csr_should_kick(st, ix, k, n_slices, L_slice,
-    () -> !(tm isa SaganCavity) &&
-          csr_state(st).settings.on(ele)::Bool)
-end
-
-# The CSR kick of a slice in its kernel chain (as ibs_kick): the kick
-# table is computed host-side from the bunch at the slice entrance (a
-# PreParameter when preparing, so at the call; csr_table in
-# src/csr/tracking.jl), then csr_pz_kick! (src/kernels/csr_kick.jl)
-# interpolates it per particle. c is (; st, ix, k, n_slices), st from
-# csr_setup.
-@inline function csr_kick(kc, bunch, c, s0, L_slice, preparing)
-  if preparing
-    table = PreParameter(csr_table, (c, s0, L_slice))
-  else
-    table = csr_table(bunch, c, s0, L_slice)
-  end
-  return push(kc, make_kernel_call(csr_pz_kick!, (table,)))
 end
 
 """

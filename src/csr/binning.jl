@@ -19,12 +19,11 @@ live-particle z range, with empty padding bins at both ends. Errors if
 the array lengths differ, no particle is live, a live particle has
 a non-finite `z`, or the live z range has zero width.
 
-Runs on the backend of `z`. `Float32`/`Float64` charges are deposited
-by `csr_deposit!`: on the CPU on threads, in an order that does not
-depend on the number of threads (reproducible bin charges); on a GPU
-with atomic adds, whose order (and the last bits of the bin charges)
-can vary between runs. Other element types are deposited serially on
-the CPU.
+Runs on the backend of `z`. `Float32`/`Float64` charges are deposited in
+`DEPOSIT_CHUNK`-particle chunks on CPU threads (in chunk order, so
+reproducible across thread counts) or by `csr_deposit_local_kernel!` on
+GPUs (atomic adds, last bits can vary). Other element types are
+deposited serially on the CPU.
 
 `z` and `q` may hold ForwardDiff `Dual` or GTPSA TPS numbers: they
 are scalarized (`csr_scalar`), and the bins hold real
@@ -85,8 +84,39 @@ function csr_bin_particles(z::AbstractVector, q::AbstractVector,
   n_outside = KernelAbstractions.zeros(backend, Int32, 1)
   if supports_atomic_add(bins.charge) &&
       supports_atomic_add(bins.n_particle)
-    csr_deposit!(backend, bins.charge, bins.n_particle, n_outside, z,
-                 q, alive, z_min, dz, dz_particle, pbs)
+    n = length(z)
+    if backend isa CPU
+      nc = cld(n, DEPOSIT_CHUNK)
+      pch = zeros(Tq, n_bin, nc)
+      pnp = zeros(Tz, n_bin, nc)
+      pno = zeros(Int32, nc)
+      let z = z, q = q, alive = alive, z_min = z_min, dz = dz,
+          dz_particle = dz_particle, pbs = pbs, pch = pch,
+          pnp = pnp, pno = pno, n = n
+        Threads.@threads for c in 1:nc
+          cch = view(pch, :, c)
+          cnp = view(pnp, :, c)
+          cno = view(pno, c:c)
+          hi = min(c * DEPOSIT_CHUNK, n)
+          @inbounds for i in (c - 1) * DEPOSIT_CHUNK + 1:hi
+            alive[i] && deposit_particle!(PlainAdd(), cch, cnp, cno,
+                                          z[i], q[i], z_min, dz,
+                                          dz_particle, pbs)
+          end
+        end
+      end
+      @inbounds for c in 1:nc, j in 1:n_bin
+        bins.charge[j] += pch[j, c]
+        bins.n_particle[j] += pnp[j, c]
+      end
+      n_outside[1] += sum(pno)
+    else
+      csr_deposit_local_kernel!(backend, DEPOSIT_GROUP)(bins.charge,
+        bins.n_particle, n_outside, z, q, alive, z_min, dz,
+        dz_particle, pbs, Val(n_bin);
+        ndrange = cld(n, DEPOSIT_GROUP) * DEPOSIT_GROUP)
+      KernelAbstractions.synchronize(backend)
+    end
   else
     backend isa CPU || error(
       "csr_bin_particles: element type $Tq needs the CPU backend " *

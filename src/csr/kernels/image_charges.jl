@@ -64,39 +64,6 @@ function image_charge_kick(k::NamedTuple, geom::CSRGeometry,
 end
 
 """
-    csr_image_kernel!(b, image, s_source, geom, kp, dz, n_lag)
-
-Image kick for lags i = -n_bin:n_bin, stored at index i + n_bin + 1:
-block `b` of `n_lag` consecutive lags, warm-started within a block as
-csr_wake_kernel! (the blocks run in parallel, `csr_image_table`).
-
-# Arguments
-- `image`: vector of length `2n_bin + 1` (modified), allocated by
-  `csr_image_table`.
-- `s_source`: vector of the same length (modified): reference s [m]
-  of each lag's source (`source_s`).
-- `geom`: centroid geometry, from `CSRGeometry`.
-- `kp`: kick point with `kp.y_source ≠ 0`, from `csr_kick_point`.
-- `dz`: bin width [m]; lag `i` is `i * dz`.
-- `n_lag`: lags per work item (`csr_image_table`: `cld(2n_bin + 1,
-  n_block)`).
-"""
-function csr_image_kernel!(b, image, s_source, geom, kp, dz, n_lag)
-  n_bin = (length(image) - 1) ÷ 2
-  k = csr_kick1(geom, kp)
-  for j in (b - 1) * n_lag + 1:min(b * n_lag, length(image))
-    k = convert(typeof(k),
-                merge(k, (; dz_particles = (j - n_bin - 1) * dz)))
-    k, s_chord = s_source_calc(k, geom, kp)
-    @inbounds begin
-      image[j] = image_charge_kick(k, geom, kp)
-      s_source[j] = source_s(geom, k.ix_ele_source, s_chord)
-    end
-  end
-  return nothing
-end
-
-"""
     image_kernel_at(k, u, geom, kp) -> (k, K)
 
 Image kick at lag u (the source search starts from the element in
@@ -196,15 +163,16 @@ Hat-function moments of the image kernel over lag interval m, [m dz,
 tolerance on the interval.
 
 The lags of the interval are split by where their sources lie: in the
-lattice (`image_lattice_part`), on the infinite drift upstream or
-downstream of it (`image_drift_range`). Each part is integrated over
-the source position rather than the lag: in a bend or wiggler the
+lattice (element by element over source position via `image_eval_panel`,
+spike splitting down to `ρ/(8γ)` in bends) and on the infinite upstream
+or downstream drifts (`image_drift_range`). Each part is integrated
+over the source position rather than the lag: in a bend or wiggler the
 kernel's structure is fine in lag (the forward-cone spike is ~ρ/γ
-wide in source position but much narrower in lag, and source
-elements cancel to ~1e-4 of themselves in a wiggler), which the
-lag-domain Simpson (`image_interval_moments_lag`) does not resolve
-at bin-width tolerances. Lattices with an element of zero chord
-length use `image_interval_moments_lag`.
+wide in source position but much narrower in lag, and source elements
+cancel to ~1e-4 of themselves in a wiggler), which lag-domain Simpson
+does not resolve at bin-width tolerances. Lattices with an element of
+zero chord length fall back to adaptive Simpson in lag (splitting
+intervals touching u = 0 down to `u_min`).
 
 # Arguments
 - `k`: work struct (`csr_kick1`), warm start of the source searches,
@@ -212,18 +180,37 @@ length use `image_interval_moments_lag`.
 - `geom`, `kp`: as in `image_kernel_at`.
 - `m`: integer lag-interval index (callers: `-n_bin-1:n_bin`).
 - `dz`: bin width [m].
-- `tol`: absolute tolerance, from `image_hat_tol`.
-- `u_min`: lag [m] for `image_interval_moments_lag`, from
-  `image_u_min`.
+- `tol`: absolute tolerance (set in `csr_image_table`).
+- `u_min`: lag [m] for the lag-domain fallback (`0.01 |y|/γ`).
 
 # Returns
 - `(k, moments)`: the work struct after the last search, and
   `moments = SVector(∫K t, ∫K (1 - t))` (not divided by `dz`).
 """
 function image_interval_moments(k, geom, kp, m, dz, tol, u_min)
-  any(e -> e.L_chord <= 0, geom.ele) &&
-    return image_interval_moments_lag(k, geom, kp, m, dz, tol, u_min)
   a = m * dz
+  if any(e -> e.L_chord <= 0, geom.ele)
+    if m == 0 || m == -1
+      sgn = m == 0 ? 1 : -1
+      acc = zero(SVector{2,typeof(k.L)})
+      x = dz
+      while x / 2 > u_min
+        lo, hi = minmax(sgn * x / 2, sgn * x)
+        k, S = image_segment(k, geom, kp, lo, hi, a, dz,
+                             tol * (x / 2) / dz, u_min)
+        acc += S
+        x /= 2
+      end
+      lo, hi = minmax(0.0, sgn * x)
+      k, S = image_segment(k, geom, kp, lo, hi, a, dz, tol * x / dz,
+                           u_min)
+      acc += S
+    else
+      k, acc = image_segment(k, geom, kp, a, a + dz, a, dz, tol,
+                             u_min)
+    end
+    return k, SVector(acc[2], acc[1] - acc[2])
+  end
   b = a + dz
   n_el = length(geom.ele)
   # lags of the sources at the lattice start and end (u decreases
@@ -236,8 +223,26 @@ function image_interval_moments(k, geom, kp, m, dz, tol, u_min)
   c = max(a, u_end)
   d = min(b, u_start)
   if d > c
-    k, S = image_lattice_part(k, geom, kp, c, d, a, dz, tol)
-    acc += S
+    kd = convert(typeof(k), merge(k, (; dz_particles = d)))
+    kd, _ = s_source_calc(kd, geom, kp)
+    kc = convert(typeof(k), merge(kd, (; dz_particles = c)))
+    kc, _ = s_source_calc(kc, geom, kp)
+    sd, sc = kd.s_chord_source, kc.s_chord_source
+    i0 = clamp(kd.ix_ele_source, 1, n_el)
+    i1 = clamp(kc.ix_ele_source, 1, n_el)
+    inv_g = 1 / kp.gamma
+    for ix in i0:i1
+      e = geom.ele[ix]
+      s0 = ix == kd.ix_ele_source ? clamp(sd, 0.0, e.L_chord) : 0.0
+      s1 = ix == kc.ix_ele_source ? clamp(sc, 0.0, e.L_chord) :
+           e.L_chord
+      s1 > s0 || continue
+      hsp = e.g == 0 ? 0.0 : abs(1 / e.g) * inv_g / 8
+      k, Se = image_eval_panel(k, geom, kp, ix, s0, s1, a, dz,
+                               tol * (s1 - s0) / e.L_chord, hsp,
+                               inv_g, 50)
+      acc += Se
+    end
   end
   # upstream drift: lags [max(a, u_start), b]
   if b > u_start
@@ -250,45 +255,6 @@ function image_interval_moments(k, geom, kp, m, dz, tol, u_min)
     k, S = image_drift_range(k, geom, kp, n_el + 1, a, min(b, u_end),
                              a, dz, tol)
     acc += S
-  end
-  return k, SVector(acc[2], acc[1] - acc[2])
-end
-
-"""
-    image_interval_moments_lag(k, geom, kp, m, dz, tol,
-                               u_min) -> (k, moments)
-
-`image_interval_moments` by adaptive Simpson in the lag. The
-intervals touching u = 0 are split geometrically down to `u_min`
-first, so that structure finer than the first Simpson nodes is not
-missed (on a drift the kernel peaks at |u| = y/(√2 γ)).
-
-# Arguments
-- as `image_interval_moments`; `u_min` is also `image_simpson`'s
-  `h_min`.
-
-# Returns
-- as `image_interval_moments`.
-"""
-function image_interval_moments_lag(k, geom, kp, m, dz, tol, u_min)
-  a = m * dz
-  if m == 0 || m == -1
-    sgn = m == 0 ? 1 : -1
-    acc = zero(SVector{2,typeof(k.L)})
-    x = dz
-    while x / 2 > u_min
-      lo, hi = minmax(sgn * x / 2, sgn * x)
-      k, S = image_segment(k, geom, kp, lo, hi, a, dz,
-                           tol * (x / 2) / dz, u_min)
-      acc += S
-      x /= 2
-    end
-    lo, hi = minmax(0.0, sgn * x)
-    k, S = image_segment(k, geom, kp, lo, hi, a, dz, tol * x / dz,
-                         u_min)
-    acc += S
-  else
-    k, acc = image_segment(k, geom, kp, a, a + dz, a, dz, tol, u_min)
   end
   return k, SVector(acc[2], acc[1] - acc[2])
 end
@@ -323,10 +289,12 @@ lattice start) or downstream drift (`ix = length(geom.ele) + 1`,
   k = convert(typeof(k), merge(k, (; ix_ele_source = ix,
                                    dz_particles = zero(k.L))))
   if ix == 0
-    k = upstream_drift_at(k, s, path_start_to_kick(geom, kp), geom, kp)
+    k = drift_source_at(k, s, drift_path_length(geom, kp, true),
+                        geom, kp, true)
     u = k.dL + k.L / (kp.gamma2 * (1 + kp.beta))
   elseif ix > length(geom.ele)
-    k = downstream_drift_at(k, s, path_kick_to_end(geom, kp), geom, kp)
+    k = drift_source_at(k, s, drift_path_length(geom, kp, false),
+                        geom, kp, false)
     u = k.dL + k.L / (kp.gamma2 * (1 + kp.beta))
   else
     k, u = ddz_calc_csr(k, s, geom, kp)
@@ -431,123 +399,45 @@ function image_source_panel(k, geom, kp, ix, s0, s1, n0, nm, n1, a,
   return k, Sl + Sr
 end
 
-"""
-    image_lattice_part(k, geom, kp, c, d, a, dz, tol) -> (k, S)
-
-`S = (∫K, ∫K t)`, `t = (u - a)/dz`, over the lags `[c, d]` whose
-sources are in the lattice, element by element over the chord
-position (`image_source_panel`; spike splitting down to `ρ/(8γ)` in
-bends). Each element's tolerance is the smaller of its share of
-`tol` and `IMAGE_SRC_RTOL` times its own integral: in a wiggler the
-elements cancel to ~1e-4 of themselves, so a share of the bin
-tolerance alone biases the sum.
-
-# Arguments
-- `k`, `geom`, `kp`: as in `image_kernel_at`.
-- `c`, `d`: lag range [m] (`c < d`), within the lags of the lattice.
-- `a`, `dz`: as in `image_quad3`.
-- `tol`: absolute tolerance of the whole interval.
-
-# Returns
-- `(k, S)`.
-"""
-function image_lattice_part(k, geom, kp, c, d, a, dz, tol)
-  S = zero(SVector{2,typeof(k.L)})
-  d > c || return k, S
-  # source positions of the ends (upstream end: lag d). The position
-  # is k.s_chord_source: the second return value of s_source_calc is
-  # 0 for a source beyond the kick element
-  kd = convert(typeof(k), merge(k, (; dz_particles = d)))
-  kd, _ = s_source_calc(kd, geom, kp)
-  kc = convert(typeof(k), merge(kd, (; dz_particles = c)))
-  kc, _ = s_source_calc(kc, geom, kp)
-  sd, sc = kd.s_chord_source, kc.s_chord_source
-  n_el = length(geom.ele)
-  i0 = clamp(kd.ix_ele_source, 1, n_el)
-  i1 = clamp(kc.ix_ele_source, 1, n_el)
-  inv_g = 1 / kp.gamma
-  for ix in i0:i1
-    e = geom.ele[ix]
-    s0 = ix == kd.ix_ele_source ? clamp(sd, 0.0, e.L_chord) : 0.0
-    s1 = ix == kc.ix_ele_source ? clamp(sc, 0.0, e.L_chord) :
-         e.L_chord
-    s1 > s0 || continue
-    hsp = e.g == 0 ? 0.0 : abs(1 / e.g) * inv_g / 8
-    k, u0, K0, t0 = image_source_node(k, ix, s0, geom, kp)
-    k, um, Km, tm = image_source_node(k, ix, (s0 + s1) / 2, geom, kp)
-    k, u1, K1, t1 = image_source_node(k, ix, s1, geom, kp)
-    S0 = image_quad3(u0, K0, um, Km, u1, K1, a, dz)
-    tol_e = min(tol * (s1 - s0) / e.L_chord,
-                IMAGE_SRC_RTOL * max(abs(S0[1]), abs(S0[2]), 1e-300))
-    k, Se = image_source_panel(k, geom, kp, ix, s0, s1, (u0, K0, t0),
-                               (um, Km, tm), (u1, K1, t1), a, dz,
-                               tol_e, hsp, inv_g, 50)
-    S += Se
-  end
-  return k, S
+# Evaluate a source panel `[s0, s1]` in element `ix` with relative
+# tolerance cap `IMAGE_SRC_RTOL` against its own coarse integral.
+@inline function image_eval_panel(k, geom, kp, ix, s0, s1, a, dz,
+                                  tol_share, hsp, inv_g, max_depth)
+  k, u0, K0, t0 = image_source_node(k, ix, s0, geom, kp)
+  k, um, Km, tm = image_source_node(k, ix, (s0 + s1) / 2, geom, kp)
+  k, u1, K1, t1 = image_source_node(k, ix, s1, geom, kp)
+  S0 = image_quad3(u0, K0, um, Km, u1, K1, a, dz)
+  tol_p = min(tol_share,
+              IMAGE_SRC_RTOL * max(abs(S0[1]), abs(S0[2]), 1e-300))
+  return image_source_panel(k, geom, kp, ix, s0, s1, (u0, K0, t0),
+                            (um, Km, tm), (u1, K1, t1), a, dz, tol_p,
+                            hsp, inv_g, max_depth)
 end
 
 """
-    image_drift_part(k, geom, kp, ix, r0, r1, a, dz, tol) -> (k, S)
+    image_drift_range(k, geom, kp, ix, c, d, a, dz, tol) -> (k, S)
 
-`S = (∫K, ∫K t)` over the sources on an infinite drift at distances
-`[r0, r1]` from the lattice end (`ix = 0`: upstream, `ix =
-length(geom.ele) + 1`: downstream): panels growing geometrically
-from `IMAGE_DRIFT_H0` outward, each adaptive (`image_source_panel`)
-with tolerance as in `image_lattice_part`.
+`S = (∫K, ∫K t)` over the sources on an infinite drift (`ix = 0` or
+`length(geom.ele) + 1`) whose lags lie in `[c, d]`: panels growing
+geometrically from `IMAGE_DRIFT_H0` outward, each adaptive via
+`image_eval_panel`.
 
 # Arguments
 - `k`, `geom`, `kp`: as in `image_kernel_at`.
 - `ix`: `0` or `length(geom.ele) + 1`.
-- `r0`, `r1`: distances [m] from the lattice end, `0 ≤ r0`.
+- `c`, `d`: lag range [m].
 - `a`, `dz`: as in `image_quad3`.
 - `tol`: absolute tolerance of the range.
 
 # Returns
 - `(k, S)`.
 """
-function image_drift_part(k, geom, kp, ix, r0, r1, a, dz, tol)
-  S = zero(SVector{2,typeof(k.L)})
-  r1 > r0 || return k, S
-  sg = ix == 0 ? -1 : 1
-  lo = r0
-  while lo < r1
-    hi = min(r1, max(2lo, lo + IMAGE_DRIFT_H0))
-    s0, s1 = minmax(sg * lo, sg * hi)
-    k, u0, K0, t0 = image_source_node(k, ix, s0, geom, kp)
-    k, um, Km, tm = image_source_node(k, ix, (s0 + s1) / 2, geom, kp)
-    k, u1, K1, t1 = image_source_node(k, ix, s1, geom, kp)
-    S0 = image_quad3(u0, K0, um, Km, u1, K1, a, dz)
-    tol_p = min(tol * (hi - lo) / (r1 - r0 + 1e-300),
-                IMAGE_SRC_RTOL * max(abs(S0[1]), abs(S0[2]), 1e-300))
-    k, Sp = image_source_panel(k, geom, kp, ix, s0, s1, (u0, K0, t0),
-                               (um, Km, tm), (u1, K1, t1), a, dz,
-                               tol_p, 0.0, 1 / kp.gamma, 40)
-    S += Sp
-    lo = hi
-  end
-  return k, S
-end
-
-"""
-    image_drift_range(k, geom, kp, ix, c, d, a, dz, tol) -> (k, S)
-
-`image_drift_part` over the drift sources (`ix` as there) whose lags
-are in `[c, d]`; their distances from the lattice end come from
-`upstream_drift_source`/`downstream_drift_source`.
-
-# Arguments
-- `k`, `geom`, `kp`: as in `image_kernel_at`.
-- `ix`: `0` or `length(geom.ele) + 1`.
-- `c`, `d`: lag range [m].
-- `a`, `dz`, `tol`: as in `image_drift_part`.
-
-# Returns
-- `(k, S)`.
-"""
 function image_drift_range(k, geom, kp, ix, c, d, a, dz, tol)
-  d > c || return k, zero(SVector{2,typeof(k.L)})
-  at(u) = convert(typeof(k), merge(k, (; dz_particles = u)))
+  S = zero(SVector{2,typeof(k.L)})
+  d > c || return k, S
+  at = let k0 = k
+    u -> convert(typeof(k0), merge(k0, (; dz_particles = u)))
+  end
   # u decreases with the distance from the lattice end
   if ix == 0
     _, sd = upstream_drift_source(at(d), geom, kp)
@@ -558,54 +448,18 @@ function image_drift_range(k, geom, kp, ix, c, d, a, dz, tol)
     _, td = downstream_drift_source(at(d), geom, kp)
     r0, r1 = max(td, 0.0), tc
   end
-  return image_drift_part(k, geom, kp, ix, r0, r1, a, dz, tol)
-end
-
-"""
-    csr_image_hat_kernel!(b, rise, fall, geom, kp, dz, tol, u_min,
-                          n_int)
-
-Moments for lag intervals m = -n_bin-1:n_bin (index m + n_bin + 2):
-block `b` of `n_int` consecutive intervals (the blocks run in
-parallel, `csr_image_table`).
-
-# Arguments
-- `rise`, `fall`: vectors of length `2n_bin + 2` (modified),
-  allocated by `csr_image_table`: the moments `∫K t` and
-  `∫K (1 - t)` of `image_interval_moments`.
-- `geom`, `kp`, `dz`: as in `csr_image_kernel!`.
-- `tol`: absolute tolerance per interval, from `image_hat_tol`.
-- `u_min`: from `image_u_min` (see `image_interval_moments`).
-- `n_int`: intervals per work item.
-"""
-function csr_image_hat_kernel!(b, rise, fall, geom, kp, dz, tol, u_min,
-                               n_int)
-  n_bin = (length(rise) - 2) ÷ 2
-  k = csr_kick1(geom, kp)
-  for j in (b - 1) * n_int + 1:min(b * n_int, length(rise))
-    k, mom = image_interval_moments(k, geom, kp, j - n_bin - 2, dz,
-                                    tol, u_min)
-    @inbounds rise[j] = mom[1]
-    @inbounds fall[j] = mom[2]
+  r1 > r0 || return k, S
+  sg = ix == 0 ? -1 : 1
+  inv_g = 1 / kp.gamma
+  lo = r0
+  while lo < r1
+    hi = min(r1, max(2lo, lo + IMAGE_DRIFT_H0))
+    s0, s1 = minmax(sg * lo, sg * hi)
+    k, Sp = image_eval_panel(k, geom, kp, ix, s0, s1, a, dz,
+                             tol * (hi - lo) / (r1 - r0 + 1e-300),
+                             0.0, inv_g, 40)
+    S += Sp
+    lo = hi
   end
-  return nothing
-end
-
-"""
-    csr_image_hat_combine_kernel!(j, image, rise, fall, dz)
-
-Entry `j` of the hat-weighted image table from the interval moments
-(one call per entry): image(l) = (∫
-over [(l-1)dz, l dz] of K t + ∫ over [l dz, (l+1)dz] of K (1 - t)) /
-dz.
-
-# Arguments
-- `image`: vector of length `2n_bin + 1` (modified; overwritten),
-  index `l + n_bin + 1`.
-- `rise`, `fall`: moments from `csr_image_hat_kernel!`.
-- `dz`: bin width [m].
-"""
-function csr_image_hat_combine_kernel!(j, image, rise, fall, dz)
-  @inbounds image[j] = (rise[j] + fall[j+1]) / dz
-  return nothing
+  return k, S
 end

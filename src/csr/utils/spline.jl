@@ -7,8 +7,7 @@
     spline_val(c, s)
 
 Value at `s` of the cubic `x(s) = c[1] + c[2] s + c[3] s² + c[4] s³`
-(Bmad `spline_struct` with `x0 = 0`); derivatives `spline_d1`,
-`spline_d2`.
+(Bmad `spline_struct` with `x0 = 0`); first derivative `spline_d1`.
 Centroid offsets from an element's chord are such cubics
 (`chord_spline`).
 
@@ -31,16 +30,6 @@ First derivative of the cubic `c` at `s` (see `spline_val`).
 spline_d1(c, s) = (3c[4] * s + 2c[3]) * s + c[2]
 
 """
-    spline_d2(c, s)
-
-Second derivative of the cubic `c` at `s` (see `spline_val`).
-
-# Arguments
-- `c`, `s`: as in `spline_val`.
-"""
-spline_d2(c, s) = 6c[4] * s + 2c[3]
-
-"""
     spline_curvature(c, s)
 
 Curvature [1/m] `-x″/(1 + x′²)^(3/2)` of the cubic `c` at `s` (`g`
@@ -49,8 +38,8 @@ convention: positive bends towards `-x`).
 # Arguments
 - `c`, `s`: as in `spline_val`.
 """
-spline_curvature(c, s) = -spline_d2(c, s) / sqrt(1 + spline_d1(c,
-    s)^2)^3
+spline_curvature(c, s) =
+  -(6c[4] * s + 2c[3]) / sqrt(1 + spline_d1(c, s)^2)^3
 
 """
     spline_secant(c, s0, ds)
@@ -194,33 +183,4 @@ function path_excess(s0, s1, c, dtheta_ref = 0.0;
   sh, ch = sincos(dtheta_ref / 2)
   return h * acc + 2sh^2 * (s1 - s0) - 2sh * ch * (spline_val(c,
       s1) - spline_val(c, s0))
-end
-
-"""
-    chord_excess(e, dtheta_ref; bmad_compat = false)
-
-`path_excess(0.0, e.L_chord, e.spline, dtheta_ref; bmad_compat)` of
-a whole element, with the slope integral taken from `e.dL_s` instead
-of the 4-point quadrature. `CSRGeometry` computes `e.dL_s` by that
-call with `dtheta_ref = 0`, which is the slope integral alone, so the
-result is bitwise the same. Falls back to `path_excess` with
-`bmad_compat` or when `e.dL_s` has another type than the quadrature
-(e.g. a `Float32` geometry, whose quadrature runs in `Float64`).
-
-- `e`: `CSRElementInfo` (`geom.ele[i]`).
-- `dtheta_ref`, `bmad_compat`: as in `path_excess`.
-
-- the excess [m].
-"""
-@inline function chord_excess(e::CSRElementInfo, dtheta_ref;
-                              bmad_compat::Bool = false)
-  c = e.spline
-  L = e.L_chord
-  Ta = float(promote_type(eltype(GL4_WEIGHTS), eltype(c), Float64,
-                          typeof(L)))
-  (bmad_compat || !(e.dL_s isa Ta)) &&
-    return path_excess(0.0, L, c, dtheta_ref; bmad_compat)
-  sh, ch = sincos(dtheta_ref / 2)
-  return e.dL_s + 2sh^2 * (L - 0.0) - 2sh * ch * (spline_val(c,
-      L) - spline_val(c, 0.0))
 end

@@ -184,7 +184,7 @@ function prepare(
   # that a first chain (CSRSetupAtCall) renews at each call: the charges,
   # or with a time-dependent reference energy or element parameter (the
   # centroid orbit depends on the call) the whole setup; the kick tables
-  # at each call (csr_kick)
+  # at each call (PreParameter(csr_table, ...))
   csr_kw = (; scalar_params, ramp_particle_energy_without_rf,
             ramp_update_each_particle, rf_on, batch_start)
   st = isnothing(csr) ? nothing : csr_setup(csr, bunch, bl; csr_kw...)

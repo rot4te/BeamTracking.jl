@@ -181,8 +181,8 @@ const CSR_SEGMENT_PHI = 0.05
     csr_segments(ele; phi = CSR_SEGMENT_PHI) -> CSRSegments
 
 Segment sums of the elements `ele` (see `CSRSegments`). The slope
-integral `dL` is `path_excess(0.0, L_chord, spline)`, as in
-`chord_excess` (equal to `dL_s` for a `Float64` geometry).
+integral `dL` is `path_excess(0.0, L_chord, spline)` (equal to `dL_s`
+for a `Float64` geometry).
 
 # Arguments
 - `ele`: `Vector{CSRElementInfo{T}}` (`geom.ele`).

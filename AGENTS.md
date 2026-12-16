@@ -737,23 +737,21 @@ difference from Bmad is behind `bmad_compat`. User documentation: the
      `src/csr/tracking.jl`, no `Beamlines`)**: particle kick kernel
      (`csr_pz_kick!`, `csr_dpz`, `csr_table_array`), unexported
      `R_to_gamma`, bunch/state helpers (`csr_state`, `macro_weights`,
-     `bunch_centroid`, `csr_charges`, `centroid_bunch`,
-     `csr_centroid_start`, `csr_replay_index`, `csr_init_state`), slice
-     kick policy (`csr_should_kick`, lazy `enabled` predicate), and
-     `csr_table`.
+     `bunch_centroid`, `csr_charges`, `csr_centroid_start`,
+     `csr_init_state`), slice kick policy (`csr_should_kick`, lazy
+     `enabled` predicate), and `csr_table`.
   3. **Thin Beamlines extension
      (`ext/BeamTrackingBeamlinesExt/csr_bl.jl`)**: `Beamlines.scalarize`
      forwarders, Beamlines parameter unpacking (`csr_group`,
      `CSR_TRACKED_GROUPS`, `csr_time_dependent`, `csr_ref_curvature`,
      `csr_ref_exit`), Beamline survey & centroid `track!` driver
-     (`csr_setup`), slice delegation (`csr_kicked` -> `csr_should_kick`),
-     and chain/prepared glue (`csr_kick`, `CSRSetupAtCall`, `run!`).
+     (`csr_setup`), and prepared glue (`CSRSetupAtCall`, `run!`).
 - Path: `csr_setup` (survey, charges, and unless replaying the centroid
   orbit and geometry; per `track!` call; in `prepare` once, with the
   `CSRSetupAtCall` first chain renewing the charges at each call, or the
   whole setup if the reference or an element parameter depends on time)
-  -> per slice `csr_kicked` / `csr_should_kick` -> `csr_kick` pushes
-  `csr_pz_kick!` first in the chain, with the table from `csr_table` (a
+  -> per slice `csr_should_kick` (in `unpack_bl.jl`) -> `csr_pz_kick!`
+  pushed first in the chain, with the table from `csr_table` (a
   `PreParameter` when preparing) -> `csr_binned_kick` (binning on the
   bunch's device, tables on CPU threads, convolution).
 - CSR works host-side between launches; the kernel only interpolates the
@@ -763,7 +761,7 @@ difference from Bmad is behind `bmad_compat`. User documentation: the
   `csr_binned_kick`, `csr_bin_particles`, `CSRGeometry`,
   `csr_kick_point`, `csr_dpz`); the kick changes only the value of `pz`.
 - Deposit: CPU chunks of 4096 particles summed in chunk order; tables in one lag block per
-  thread (`csr_n_block`): the tables do not depend on the block count (searches end on the
+  thread (`Threads.nthreads()`): the tables do not depend on the block count (searches end on the
   same bracket whatever the warm start; tested), so CPU results are independent of the
   thread count. Fewer blocks are cheaper (warm starts, shared quadrature nodes). GPU
   group-local bins with atomics (last bits vary).
@@ -779,8 +777,8 @@ difference from Bmad is behind `bmad_compat`. User documentation: the
   near π/2.
 - Image tables (`bin_integrate`, i.e. not `bmad_compat`): the hat moments are integrated
   over the source position (`image_interval_moments`: lattice element by element, the
-  infinite drifts by distance), not the lag: the lag-domain Simpson (kept as
-  `image_interval_moments_lag`, used for zero-length elements) missed the forward-cone
+  infinite drifts by distance), not the lag: the lag-domain Simpson
+  fallback (used for zero-length elements) missed the forward-cone
   spikes and the cancellation of wiggler elements (~1e-4 of each): a parallel-plate
   wiggler had Re Z of 361/529 Ω below the cutoff (80/158 periods), now 0.3/0.6 Ω at
   k = 5 /m. Element tolerance 1e-8 relative to its own integral.

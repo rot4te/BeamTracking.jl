@@ -21,19 +21,6 @@ table_type(geom::CSRGeometry{T}, kp::NamedTuple,
                                               typeof(dz)))
 
 """
-    csr_n_block()
-
-Default maximum number of blocks of lags of the kick tables: one per
-thread (`Threads.nthreads()`). The tables do not depend on the number
-of blocks (the source searches end in the same element, on the same
-bracket, whatever their warm start; tested in `kernels_test.jl` and
-`shielding_test.jl`), so not on the number of threads either. Within a
-block the searches are warm-started and bins share quadrature nodes,
-so fewer blocks cost less work: with one thread, one block.
-"""
-csr_n_block() = Threads.nthreads()
-
-"""
     csr_blocks(f, n_blocks)
 
 `f(b)` for `b in 1:n_blocks`, on the threads (`Threads.@threads`),
@@ -63,19 +50,17 @@ reference s of the source point, for lags `i * dz`, `i = 1:n_bin`, at
 kick point `kp`. The lags are split into at most `n_block` blocks (one
 CPU thread each, `csr_blocks`); a block reuses the previous lag's
 source element as the start of the next search. Lag 1 with its bin
-integral is a task of its own if `n_block > 1`
-(`csr_first_bin_kernel!`). Default: `csr_n_block()` blocks; the tables
-do not depend on it. CPU only:
-`CSRGeometry` is not isbits (its element vector), and the source
-search raises errors and recurses (adaptive quadrature). The tables
-are in `table_type(geom, kp, dz)`.
+integral (`I_csr_calc`) runs in its own task if `n_block > 1`.
+Default: `Threads.nthreads()` blocks; the tables do not depend on it.
+CPU only: `CSRGeometry` is not isbits (its element vector), and the
+source search raises errors and recurses (adaptive quadrature). The
+tables are in `table_type(geom, kp, dz)`.
 
 `I_int` for bins `i ≥ 2`: trapezoid in `I_csr`, or with
 `all_bin_quadrature` Gauss-Legendre in `u^(1/3)` (8 points for bins
 `2:CSR_GL8_LAST` and bins with a breakpoint, else 4) on each panel
 between breakpoints around the forward-cone peaks and at the element
-entrances of the sources (`csr_bin_quadrature_kernel!`, in blocks as
-above).
+entrances of the sources, in blocks as above.
 
 # Arguments
 - `geom`: centroid geometry, from `CSRGeometry`.
@@ -83,7 +68,7 @@ above).
 - `dz`: bin width [m] (`bins.dz` from `csr_bin_particles`).
 - `n_bin`: number of lags (`params.n_bin`).
 - `n_block`: maximum number of blocks (default `min(n_bin,
-  csr_n_block())`).
+  Threads.nthreads())`).
 - `all_bin_quadrature`: bin integral by quadrature (above).
 
 # Returns
@@ -92,29 +77,65 @@ above).
 """
 function csr_wake_table(geom::CSRGeometry, kp::NamedTuple, dz,
                         n_bin;
-                        n_block = min(n_bin, csr_n_block()),
+                        n_block = min(n_bin, Threads.nthreads()),
                         all_bin_quadrature::Bool = false)
   T = table_type(geom, kp, dz)
   I_csr = zeros(T, n_bin)
   I_int = zeros(T, n_bin)
   s_source = zeros(T, n_bin)
-  first_bin() = csr_first_bin_kernel!(I_csr, I_int, s_source, geom,
-                                      kp, dz)
+  first_bin = let I_csr = I_csr, I_int = I_int, s_source = s_source,
+                  geom = geom, kp = kp, dz = dz
+    () -> begin
+      k = csr_kick1(geom, kp)
+      k = convert(typeof(k), merge(k, (; dz_particles = dz)))
+      k, s_chord = s_source_calc(k, geom, kp)
+      k = I_csr_calc(k, geom, kp)
+      @inbounds I_csr[1] = k.I_csr
+      @inbounds I_int[1] = k.I_int_csr
+      @inbounds s_source[1] = source_s(geom, k.ix_ele_source, s_chord)
+      return nothing
+    end
+  end
   task = n_block > 1 ? Threads.@spawn(first_bin()) : first_bin()
   n_lag = cld(n_bin, n_block)
-  csr_blocks(cld(n_bin, n_lag)) do b
-    csr_wake_kernel!(b, I_csr, s_source, geom, kp, dz, n_lag)
+  let I_csr = I_csr, s_source = s_source, geom = geom, kp = kp,
+      dz = dz, n_lag = n_lag, n_bin = n_bin
+    csr_blocks(cld(n_bin, n_lag)) do b
+      k = csr_kick1(geom, kp)
+      for i in max(2, (b - 1) * n_lag + 1):min(b * n_lag, n_bin)
+        k = convert(typeof(k), merge(k, (; dz_particles = i * dz)))
+        k, s_chord = s_source_calc(k, geom, kp)
+        @inbounds I_csr[i] = I_csr_value(k, kp)
+        @inbounds s_source[i] = source_s(geom, k.ix_ele_source,
+                                         s_chord)
+      end
+    end
   end
   if all_bin_quadrature && n_bin > 1
     n_q = cld(n_bin - 1, min(n_bin - 1, n_block))
-    csr_blocks(cld(n_bin - 1, n_q)) do b
-      csr_bin_quadrature_kernel!(b, I_int, geom, kp, dz, n_q)
+    let I_int = I_int, geom = geom, kp = kp, dz = dz, n_q = n_q,
+        n_bin = n_bin
+      csr_blocks(cld(n_bin - 1, n_q)) do b
+        k = csr_kick1(geom, kp)
+        i0 = (b - 1) * n_q + 2
+        i1 = min(b * n_q + 1, n_bin)
+        i1 >= i0 || return nothing
+        br = csr_wake_breaks(k, (i0 - 1) * dz, i1 * dz, geom, kp)
+        for i in i0:i1
+          z0, z1 = (i - 1) * dz, i * dz
+          j = searchsortedlast(br, z0) + 1
+          rule = i <= CSR_GL8_LAST ||
+                 (j <= length(br) && br[j] < z1) ? GL8 : GL4
+          k, v = I_csr_gl(k, z0, z1, br, geom, kp, rule)
+          @inbounds I_int[i] = v
+        end
+      end
     end
   end
   isnothing(task) || wait(task)
   if !all_bin_quadrature
-    for j in 1:n_bin-1
-      csr_trapezoid_kernel!(j, I_int, I_csr, dz)
+    @inbounds for i in 2:n_bin
+      I_int[i] = (I_csr[i] + I_csr[i-1]) * dz / 2
     end
   end
   return I_csr, I_int, s_source
@@ -135,14 +156,13 @@ at kick point `kp` with `kp.y_source ≠ 0`. Blocks of lags as in
 `2dz` centred on each lag (the charge density interpolated linearly
 between bin centres), over the source position, element by element
 (`image_interval_moments`): adaptive panels, to the smaller of the
-element's share of `rtol * dz * max|K|` per interval
-(`image_hat_tol`) and `IMAGE_SRC_RTOL` of the element's own integral.
-Only lattices with an element of zero chord length use adaptive
-Simpson in the lag (`image_interval_moments_lag`), to `rtol * dz *
-max|K|`, down to lag widths of `0.01 y/γ`. The kernel's structure can
-be much finer than a bin (`~y/γ` on a drift, `~Ls³/24ρ²` in a bend),
-which point sampling does not resolve. `s_source` is at the lags in
-both cases.
+element's share of `rtol * dz * max|K|` per interval (sampled at the
+lags and at `±dz/2^j > 0.01 |y|/γ`) and `IMAGE_SRC_RTOL` of the
+element's own integral. Only lattices with an element of zero chord
+length use adaptive Simpson in the lag, down to lag widths of
+`0.01 |y|/γ`. The kernel's structure can be much finer than a bin
+(`~y/γ` on a drift, `~Ls³/24ρ²` in a bend), which point sampling does
+not resolve. `s_source` is at the lags in both cases.
 
 # Arguments
 - `geom`: centroid geometry, from `CSRGeometry`.
@@ -151,7 +171,7 @@ both cases.
 - `dz`: bin width [m] (`bins.dz` from `csr_bin_particles`).
 - `n_bin`: number of bins (`params.n_bin`).
 - `n_block`: maximum number of blocks (default `min(2n_bin + 1,
-  csr_n_block())`).
+  Threads.nthreads())`).
 - `bin_integrate`: hat-weighted bin integral (above).
 - `rtol`: relative tolerance of the bin integrals (above).
 
@@ -161,7 +181,8 @@ both cases.
 """
 function csr_image_table(geom::CSRGeometry, kp::NamedTuple, dz,
                          n_bin;
-                         n_block = min(2n_bin + 1, csr_n_block()),
+                         n_block = min(2n_bin + 1,
+                                       Threads.nthreads()),
                          bin_integrate::Bool = false,
                          rtol = 1e-6)
   n = 2n_bin + 1
@@ -169,21 +190,52 @@ function csr_image_table(geom::CSRGeometry, kp::NamedTuple, dz,
   image = zeros(T, n)
   s_source = zeros(T, n)
   n_lag = cld(n, n_block)
-  csr_blocks(cld(n, n_lag)) do b
-    csr_image_kernel!(b, image, s_source, geom, kp, dz, n_lag)
+  let image = image, s_source = s_source, geom = geom, kp = kp,
+      dz = dz, n_lag = n_lag, n_bin = n_bin, n = n
+    csr_blocks(cld(n, n_lag)) do b
+      ka = csr_kick1(geom, kp)
+      for j in (b - 1) * n_lag + 1:min(b * n_lag, n)
+        ka = convert(typeof(ka),
+                     merge(ka, (; dz_particles = (j - n_bin - 1) * dz)))
+        ka, s_chord = s_source_calc(ka, geom, kp)
+        @inbounds begin
+          image[j] = image_charge_kick(ka, geom, kp)
+          s_source[j] = source_s(geom, ka.ix_ele_source, s_chord)
+        end
+      end
+    end
   end
   bin_integrate || return image, s_source
 
-  u_min = image_u_min(kp)
-  tol = image_hat_tol(geom, kp, image, dz, rtol, u_min)
+  u_min = 0.01 * abs(kp.y_source) / kp.gamma
+  k = csr_kick1(geom, kp)
+  K = maximum(abs, image)
+  x = dz / 2
+  while x > u_min
+    k, Kp = image_kernel_at(k, x, geom, kp)
+    k, Km = image_kernel_at(k, -x, geom, kp)
+    K = max(K, abs(Kp), abs(Km))
+    x /= 2
+  end
+  tol = rtol * K * dz
+
   rise = zeros(T, n + 1)
   fall = zeros(T, n + 1)
   n_int = cld(n + 1, min(n + 1, n_block))
-  csr_blocks(cld(n + 1, n_int)) do b
-    csr_image_hat_kernel!(b, rise, fall, geom, kp, dz, tol, u_min, n_int)
+  let rise = rise, fall = fall, geom = geom, kp = kp, dz = dz,
+      tol = tol, u_min = u_min, n_int = n_int, n_bin = n_bin, n = n
+    csr_blocks(cld(n + 1, n_int)) do b
+      kb = csr_kick1(geom, kp)
+      for j in (b - 1) * n_int + 1:min(b * n_int, n + 1)
+        kb, mom = image_interval_moments(kb, geom, kp, j - n_bin - 2,
+                                         dz, tol, u_min)
+        @inbounds rise[j] = mom[1]
+        @inbounds fall[j] = mom[2]
+      end
+    end
   end
-  for j in 1:n
-    csr_image_hat_combine_kernel!(j, image, rise, fall, dz)
+  @inbounds for j in 1:n
+    image[j] = (rise[j] + fall[j+1]) / dz
   end
   return image, s_source
 end

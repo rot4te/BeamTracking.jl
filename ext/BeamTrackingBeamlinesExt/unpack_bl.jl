@@ -217,10 +217,12 @@ function _track!(
     isnothing(mapparams) || error("Elements with n_slices > 1 are not compatible with MapParams. Try n_slices = 1 instead")
   end
   for k in 1:n_slices
-    # The CSR kick of this slice (csr_bl.jl), or nothing
+    # The CSR kick of this slice, or nothing
     c = isnothing(csr_ix) ? nothing :
-      csr_kicked(csr_ix[1], ele, tm, csr_ix[2], k, n_slices,
-                 (universalparams::UniversalParams).L / n_slices) ?
+      csr_should_kick(csr_ix[1], csr_ix[2], k, n_slices,
+        (universalparams::UniversalParams).L / n_slices,
+        () -> !(tm isa SaganCavity) &&
+              csr_state(csr_ix[1]).settings.on(ele)::Bool) ?
       (; st = csr_ix[1], ix = csr_ix[2], k, n_slices) : nothing
     @noinline universal!(bunch, tm, ele, _SliceUniversalParams(universalparams, k), alignmentparams, bendparams, bmultipoleparams,
                          patchparams, apertureparams, rfparams, beamlineparams, mapparams, fourpotentialparams, emultipoleparams,
@@ -253,7 +255,7 @@ function universal!(
   ::Val{shift_time},
   batch_start,
   sink,
-  csr=nothing;   # the CSR kick of this slice (csr_kick), or nothing
+  csr=nothing;   # the CSR kick of this slice, or nothing
   kwargs...
 ) where {ramp_particle_energy_without_rf, ramp_update_each_particle, shift_time}
   # Every element in a Beamline has the same p_over_q_ref (possibly a function of time)
@@ -347,7 +349,12 @@ function universal!(
   # CSR first: it was applied before the element (slice) when it was an
   # effect outside the chain
   if !isnothing(csr)
-    kc = @inline(csr_kick(kc, bunch, csr, s0, L_slice, preparing))
+    if preparing
+      table = PreParameter(csr_table, (csr, s0, L_slice))
+    else
+      table = csr_table(bunch, csr, s0, L_slice)
+    end
+    kc = push(kc, make_kernel_call(csr_pz_kick!, (table,)))
   end
   
   if ibs

@@ -65,30 +65,13 @@ csr_charges(bunch) = to_backend(get_backend(bunch.coords.v),
   abs(chargeof(bunch.species; C = true)))
 
 """
-    centroid_bunch(bunch, c0)
-
-Single-particle bunch at `c0` for the centroid orbit, with the
-species, reference and weight number type of `bunch` (weight 1), on
-the host (also for a bunch on a GPU: one particle).
-"""
-function centroid_bunch(bunch, c0)
-  wt = bunch.coords.weight
-  w1 = isnothing(wt) ? nothing : wt isa Number ? one(wt) :
-       fill(one(eltype(wt)), 1)
-  return Bunch(reshape(c0, 1, 6), nothing, w1;
-               species = bunch.species,
-               p_over_q_ref = bunch.p_over_q_ref,
-               t_ref = bunch.t_ref)
-end
-
-"""
     csr_centroid_start(settings::CSRSettings, bunch::Bunch)
       -> (cb, c0)
 
 Initial centroid coordinates `c0` (from `settings.centroid_start` or
 the charge-weighted live mean of `bunch`, promoted with the coordinate
-type of `bunch`) and single-particle host `Bunch` `cb`
-(`centroid_bunch`) ready for centroid orbit tracking.
+type of `bunch`) and single-particle host `Bunch` `cb` (weight 1, same
+species and reference as `bunch`) ready for centroid orbit tracking.
 """
 function csr_centroid_start(settings::CSRSettings, bunch::Bunch)
   cs = settings.centroid_start
@@ -101,17 +84,13 @@ function csr_centroid_start(settings::CSRSettings, bunch::Bunch)
   end
   Tc = promote_type(eltype(bunch.coords.v), eltype(c0))
   eltype(c0) == Tc || (c0 = convert(Vector{Tc}, c0))
-  return centroid_bunch(bunch, c0), c0
+  wt = bunch.coords.weight
+  w1 = isnothing(wt) ? nothing : wt isa Number ? one(wt) :
+       fill(one(eltype(wt)), 1)
+  cb = Bunch(reshape(c0, 1, 6), nothing, w1; species = bunch.species,
+             p_over_q_ref = bunch.p_over_q_ref, t_ref = bunch.t_ref)
+  return cb, c0
 end
-
-"""
-    csr_replay_index(rp)
-
-Lookup `Dict{Tuple{Int,Int},Int}` mapping `(ix, k)` to the first
-matching recorded kick index in `rp`.
-"""
-csr_replay_index(rp) = Dict{Tuple{Int,Int},Int}((p.ix, p.k) => i
-  for (i, p) in reverse(collect(enumerate(rp))))
 
 """
     csr_init_state(settings::CSRSettings, bunch::Bunch, L, g,
@@ -129,8 +108,9 @@ function csr_init_state(settings::CSRSettings, bunch::Bunch, L, g,
   q = csr_charges(bunch)
   rp = settings.replay
   if !isnothing(rp)
-    return (; settings, geom = nothing, q, first_bend,
-            replay_ix = csr_replay_index(rp))
+    replay_ix = Dict{Tuple{Int,Int},Int}((p.ix, p.k) => i
+      for (i, p) in reverse(collect(enumerate(rp))))
+    return (; settings, geom = nothing, q, first_bend, replay_ix)
   end
   !isnothing(centroid) ||
     error("csr_init_state: centroid is required unless replay is set")

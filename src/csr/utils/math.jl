@@ -12,7 +12,7 @@ mode) a `trunc`-based fallback.
 
 # Arguments
 - `x`: real number (e.g. a position in bin widths, as in
-  `deposit_ix0`).
+  `deposit_particle!`).
 
 # Returns
 - `Int`.

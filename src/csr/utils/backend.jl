@@ -8,9 +8,9 @@ Run the work items `1:n` of a particle or bin kernel, as BeamTracking's
 `launch!` by default: on the CPU a plain loop over `item!(i, args...)`
 (one thread: results are reproducible, and TPS elements are safe,
 GTPSA's scratch stack not being thread-safe; the deposit has its own
-threaded loop, `csr_deposit!`), on other backends the KernelAbstractions kernel
-`kernel(backend)(args...; ndrange = n)`, waited for. The kernel calls
-`item!` for its index.
+threaded loop in `csr_bin_particles`), on other backends the
+KernelAbstractions kernel `kernel(backend)(args...; ndrange = n)`,
+waited for. The kernel calls `item!` for its index.
 
 # Arguments
 - `kernel`: the `@kernel` function (e.g. `csr_convolve_kernel!`).

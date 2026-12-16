@@ -4,29 +4,26 @@
 # csr_pz_kick! (src/kernels/csr_kick.jl) apply it.
 
 """
-    csr_convolve!(kick, I_int, edge_grad, coef)
+    image_layer_weight(ns, params) -> Float64
 
-`kick[i] = coef * Σ_{k=1}^{i} I_int[k] * edge_grad[i+1-k]`. One work
-item per bin, on the backend of `kick`.
+Weight of image layer `ns` in the averaged layer sum (`CSRSettings`
+`image_sum_order`): with `M = n_shield_images` and `k =
+min(image_sum_order, M)`, `2^-k Σ_{j ≥ ns-M+k} C(k, j)`, which is 1
+for `ns ≤ M - k`. The weighted sum equals the binomial average of
+the partial sums `S_{M-k} … S_M`. Always 1 with `bmad_compat`
+(Bmad's plain sum).
 
 # Arguments
-- `kick`: kick per bin (modified: overwritten), length `n_bin`.
-- `I_int`: bin integrals of the kick integral, from
-  `csr_wake_table` (at least `length(kick)` entries).
-- `edge_grad`: charge density gradient at the bin edges
-  (`bins.edge_dcharge_density_dz` from `csr_bin_particles`).
-- `coef`: kick coefficient, from `csr_kick_coef`.
-
-# Returns
-- `kick`.
+- `ns`: image layer index, `1:params.n_shield_images`.
+- `params`: `CSRSettings` (`n_shield_images`, `image_sum_order`,
+  `bmad_compat` are used).
 """
-function csr_convolve!(kick::AbstractVector, I_int::AbstractVector,
-                       edge_grad::AbstractVector, coef)
-  backend = get_backend(kick)
-  n = length(kick)
-  csr_launch!(csr_convolve_kernel!, _csr_convolve_kernel!, backend, n,
-              kick, I_int, edge_grad, coef)
-  return kick
+function image_layer_weight(ns, params::CSRSettings)
+  params.bmad_compat && return 1.0
+  M = params.n_shield_images
+  k = min(params.image_sum_order, M)
+  ns <= M - k && return 1.0
+  return sum(binomial(k, j) for j in ns-(M-k):k) / 2^k
 end
 
 """
@@ -181,7 +178,8 @@ function csr_binned_kick(z::AbstractVector, q::AbstractVector,
   edge = bins.edge_dcharge_density_dz
   kick = KernelAbstractions.zeros(backend, promote_type(typeof(coef),
       eltype(I_int), eltype(edge)), n_bin)
-  csr_convolve!(kick, I_int, edge, coef)
+  csr_launch!(csr_convolve_kernel!, _csr_convolve_kernel!, backend,
+              n_bin, kick, I_int, edge, coef)
   # Shielding: image layer ns at height ns*h with sign (-1)^ns; the
   # factor 2 counts the images above and below. image_layer_weight
   # averages the slowly converging layer sum (params.image_sum_order).

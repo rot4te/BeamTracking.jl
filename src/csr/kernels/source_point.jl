@@ -161,8 +161,9 @@ end
 """
     middle_excess_loop(acc, geom, r, theta_L)
 
-`middle_excess` element by element: `acc` plus `chord_excess` of each
-element of `r`.
+`middle_excess` element by element: `acc` plus the path-length excess
+of each element of `r` (from `e.dL_s`, or `path_excess` with
+`bmad_compat` or mixed precision).
 
 # Arguments
 - as `middle_excess`.
@@ -170,11 +171,23 @@ element of `r`.
 # Returns
 - `acc` plus the elements' path-length excesses [m].
 """
-@inline function middle_excess_loop(acc, geom::CSRGeometry, r, theta_L)
+@inline function middle_excess_loop(acc, geom::CSRGeometry, r,
+                                    theta_L)
+  bc = geom.bmad_compat
   for i in r
     ce = geom.ele[i]
-    acc += chord_excess(ce, modulo2(theta_L - ce.theta_chord, pi / 2);
-                        bmad_compat = geom.bmad_compat)
+    dth = modulo2(theta_L - ce.theta_chord, pi / 2)
+    c = ce.spline
+    L = ce.L_chord
+    Ta = float(promote_type(eltype(GL4_WEIGHTS), eltype(c), Float64,
+                            typeof(L)))
+    if bc || !(ce.dL_s isa Ta)
+      acc += path_excess(0.0, L, c, dth; bmad_compat = bc)
+    else
+      sh, ch = sincos(dth / 2)
+      acc += ce.dL_s + 2sh^2 * (L - 0.0) -
+             2sh * ch * (spline_val(c, L) - spline_val(c, 0.0))
+    end
   end
   return acc
 end
@@ -184,7 +197,7 @@ end
 
 Path-length excess of the elements `a:b` from the segment sums `sg`
 (`CSRSegments`). Per element, `excess = dL + (1 - cos δ) L - sin δ
-Δx` with `δ = θ_L - θ_chord` (`chord_excess`). With `θ_r` the
+Δx` with `δ = θ_L - θ_chord`. With `θ_r` the
 segment's reference angle, `α = θ_L - θ_r` and `φ = θ_chord - θ_r`,
 exactly
 
@@ -338,11 +351,104 @@ function s_source_calc(k::NamedTuple, geom::CSRGeometry,
                                                        kp)), 0.0,
                                 es.L_chord, 1e-12, 1e-8)
     ok || error("s_source_calc: root finder failed in element $ix")
-    k, s_source = root_source(k, s_root, s_last, geom, kp)
-    return k, s_source
+    # Bmad leaves k at zbrent's last evaluation s_last, not s_root;
+    # BeamTracking evaluates at the root (and in the promoted type).
+    k, ddz_root = ddz_calc_csr(k, s_root, geom, kp)
+    s_source = convert(promote_type(typeof(s_root),
+                                    typeof(ddz_root)), s_root)
+    if geom.bmad_compat || !(s_source isa typeof(s_root))
+      k, _ = ddz_calc_csr(k,
+                          (geom.bmad_compat ? s_last : s_root) +
+                          (s_source - s_root), geom, kp)
+    end
+    return convert(typeof(k),
+                   merge(k, (; s_chord_source = s_source))), s_source
   end
   error("s_source_calc: CSR source-point search failed " *
         "(element walk did not converge)")
+end
+
+"""
+    drift_path_length(geom, kp, upstream) -> L_path
+
+Path length [m] along the centroid from the lattice start to `kp`
+(`upstream = true`) or from `kp` to the lattice end (`false`).
+
+# Arguments
+- `geom`: centroid geometry, from `CSRGeometry`.
+- `kp`: kick point, from `csr_kick_point`.
+- `upstream`: `true` for start-to-kick, `false` for kick-to-end.
+"""
+function drift_path_length(geom::CSRGeometry, kp::NamedTuple,
+                           upstream::Bool)
+  ek = geom.ele[kp.ix_ele_kick]
+  if upstream
+    L_path = path_excess(0.0, kp.s_chord_kick, ek.spline;
+                         bmad_compat = geom.bmad_compat) +
+             kp.s_chord_kick
+    rng = 1:kp.ix_ele_kick-1
+  else
+    L_path = path_excess(kp.s_chord_kick, ek.L_chord, ek.spline;
+                         bmad_compat = geom.bmad_compat) +
+             ek.L_chord - kp.s_chord_kick
+    rng = kp.ix_ele_kick+1:length(geom.ele)
+  end
+  for i in rng
+    L_path += geom.ele[i].dL_s + geom.ele[i].L_chord
+  end
+  return L_path
+end
+
+"""
+    drift_source_at(k, s, L_path, geom, kp, upstream) -> k
+
+Source geometry fields of `k` for a source on the infinite upstream
+(`upstream = true`, `s < 0` from lattice start) or downstream (`false`,
+`s ≥ 0` past lattice end) drift at position `s`.
+
+# Arguments
+- `k`: work struct (`csr_kick1`).
+- `s`: source position [m] along the drift.
+- `L_path`: `drift_path_length(geom, kp, upstream)`.
+- `geom`, `kp`: as in `drift_path_length`.
+- `upstream`: `true` for upstream drift, `false` for downstream.
+
+# Returns
+- `k` with `floor_s`, `L_vec`, `L`, `dL`, `theta_L`, `theta_sl`,
+  `theta_lk` and `s_chord_source = s` set.
+"""
+function drift_source_at(k::NamedTuple, s, L_path, geom::CSRGeometry,
+                         kp::NamedTuple, upstream::Bool)
+  fk = kp.floor_k
+  ek = geom.ele[kp.ix_ele_kick]
+  if upstream
+    f = geom.start
+    ix = 0
+    rs = SVector(f.r[1] + s * sin(f.theta), kp.y_source,
+                 f.r[3] + s * cos(f.theta))
+  else
+    f = geom.ele[end].floor1
+    ix = length(geom.ele) + 1
+    rs = f.r + s * z_axis(f.theta) + SVector(0.0, kp.y_source, 0.0)
+  end
+  L_vec = fk.r - rs
+  L = sqrt(L_vec[1]^2 + L_vec[2]^2 + L_vec[3]^2)
+  theta_L = atan(L_vec[1], L_vec[3])
+  floor_s = (; r = rs, theta = f.theta, s = source_s(geom, ix, s))
+  d_lk = theta_L - (spline_d1(ek.spline, kp.s_chord_kick) +
+                    ek.theta_chord)
+  if upstream
+    dL = L_path - s - L
+    theta_sl = f.theta - theta_L
+    theta_lk = d_lk
+  else
+    dL = -(L_path + s) - L
+    theta_sl = modulo2(f.theta - theta_L, pi / 2)
+    theta_lk = modulo2(d_lk, pi / 2)
+  end
+  return convert(typeof(k),
+                 merge(k, (; floor_s, L_vec, L, dL, theta_L,
+                           theta_sl, theta_lk, s_chord_source = s)))
 end
 
 """
@@ -373,70 +479,13 @@ function upstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   # Lz is the z-component from the lattice start to the kick point
   Lz = (fk.r[1] - f0.r[1]) * sin(f0.theta) + (fk.r[3] - f0.r[3]) *
       cos(f0.theta)
-  Lsz0 = path_start_to_kick(geom, kp)
+  Lsz0 = drift_path_length(geom, kp, true)
   a = 1 / kp.gamma2
   b = 2 * (Lsz0 - dz - beta2 * Lz)
   c = (Lsz0 - dz)^2 - beta2 * L0sq
   ds_source = -(-b + sqrt(b^2 - 4a * c)) / (2a)
-  return upstream_drift_at(k, ds_source, Lsz0, geom, kp), ds_source
-end
-
-"""
-    path_start_to_kick(geom, kp) -> Lsz0
-
-Path length [m] along the centroid from the lattice start to the kick
-point.
-
-# Arguments
-- `geom`: centroid geometry, from `CSRGeometry`.
-- `kp`: kick point, from `csr_kick_point`.
-"""
-function path_start_to_kick(geom::CSRGeometry, kp::NamedTuple)
-  ek = geom.ele[kp.ix_ele_kick]
-  Lsz0 = path_excess(0.0, kp.s_chord_kick, ek.spline;
-                     bmad_compat = geom.bmad_compat) + kp.s_chord_kick
-  for i in 1:kp.ix_ele_kick-1
-    Lsz0 += geom.ele[i].dL_s + geom.ele[i].L_chord
-  end
-  return Lsz0
-end
-
-"""
-    upstream_drift_at(k, ds_source, Lsz0, geom, kp) -> k
-
-Source geometry fields of `k` for a source at `ds_source < 0` on the
-infinite drift upstream of the lattice (as `upstream_drift_source`,
-for a given position instead of a lag).
-
-# Arguments
-- `k`: work struct (`csr_kick1`).
-- `ds_source`: source position [m] from the lattice start along
-  `geom.start.theta` (negative).
-- `Lsz0`: `path_start_to_kick(geom, kp)`.
-- `geom`, `kp`: as in `upstream_drift_source`.
-
-# Returns
-- `k` with `floor_s`, `L_vec`, `L`, `dL`, `theta_L`, `theta_sl`,
-  `theta_lk` and `s_chord_source = ds_source` set.
-"""
-function upstream_drift_at(k::NamedTuple, ds_source, Lsz0,
-                           geom::CSRGeometry, kp::NamedTuple)
-  fk = kp.floor_k
-  f0 = geom.start
-  ek = geom.ele[kp.ix_ele_kick]
-  rs = SVector(f0.r[1] + ds_source * sin(f0.theta), kp.y_source,
-               f0.r[3] + ds_source * cos(f0.theta))
-  L_vec = fk.r - rs
-  L = sqrt(L_vec[1]^2 + L_vec[2]^2 + L_vec[3]^2)
-  theta_L = atan(L_vec[1], L_vec[3])
-  floor_s = (; r = rs, theta = f0.theta,
-             s = source_s(geom, 0, ds_source))
-  return convert(typeof(k), merge(k, (; floor_s, L_vec, L,
-                  dL = Lsz0 - ds_source - L,   # ds_source is negative
-                  theta_L, theta_sl = f0.theta - theta_L,
-                  theta_lk = theta_L - (spline_d1(ek.spline,
-      kp.s_chord_kick) + ek.theta_chord),
-                  s_chord_source = ds_source)))
+  return drift_source_at(k, ds_source, Lsz0, geom, kp, true),
+         ds_source
 end
 
 """
@@ -464,7 +513,7 @@ function downstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   beta2 = kp.beta^2
   fk = kp.floor_k
   fe = geom.ele[end].floor1
-  Lke = path_kick_to_end(geom, kp)
+  Lke = drift_path_length(geom, kp, false)
   ez = z_axis(fe.theta)
   dr = fk.r - fe.r
   # (u - t)² = β² L² with u = -(Lke + dz), L² = L0² - 2t Lz +
@@ -473,64 +522,7 @@ function downstream_drift_source(k::NamedTuple, geom::CSRGeometry,
   b = u - beta2 * (dr[1] * ez[1] + dr[3] * ez[3])
   c = u^2 - beta2 * (dr[1]^2 + dr[3]^2 + kp.y_source^2)
   t = c / (b + sqrt(b^2 - c / kp.gamma2))
-  return downstream_drift_at(k, t, Lke, geom, kp), t
-end
-
-"""
-    path_kick_to_end(geom, kp) -> Lke
-
-Path length [m] along the centroid from the kick point to the lattice
-end.
-
-# Arguments
-- `geom`: centroid geometry, from `CSRGeometry`.
-- `kp`: kick point, from `csr_kick_point`.
-"""
-function path_kick_to_end(geom::CSRGeometry, kp::NamedTuple)
-  ek = geom.ele[kp.ix_ele_kick]
-  Lke = path_excess(kp.s_chord_kick, ek.L_chord, ek.spline;
-                    bmad_compat = geom.bmad_compat) + ek.L_chord -
-                        kp.s_chord_kick
-  for i in kp.ix_ele_kick+1:length(geom.ele)
-    Lke += geom.ele[i].dL_s + geom.ele[i].L_chord
-  end
-  return Lke
-end
-
-"""
-    downstream_drift_at(k, t, Lke, geom, kp) -> k
-
-Source geometry fields of `k` for a source `t ≥ 0` past the lattice
-end on the infinite exit drift (as `downstream_drift_source`, for a
-given position instead of a lag).
-
-# Arguments
-- `k`: work struct (`csr_kick1`).
-- `t`: distance [m] past the lattice end.
-- `Lke`: `path_kick_to_end(geom, kp)`.
-- `geom`, `kp`: as in `downstream_drift_source`.
-
-# Returns
-- `k` with `floor_s`, `L_vec`, `L`, `dL`, `theta_L`, `theta_sl`,
-  `theta_lk` and `s_chord_source = t` set.
-"""
-function downstream_drift_at(k::NamedTuple, t, Lke,
-                             geom::CSRGeometry, kp::NamedTuple)
-  fk = kp.floor_k
-  fe = geom.ele[end].floor1
-  ek = geom.ele[kp.ix_ele_kick]
-  rs = fe.r + t * z_axis(fe.theta) + SVector(0.0, kp.y_source, 0.0)
-  L_vec = fk.r - rs
-  L = sqrt(L_vec[1]^2 + L_vec[2]^2 + L_vec[3]^2)
-  theta_L = atan(L_vec[1], L_vec[3])
-  floor_s = (; r = rs, theta = fe.theta,
-             s = source_s(geom, length(geom.ele) + 1, t))
-  return convert(typeof(k), merge(k, (; floor_s, L_vec, L,
-                  dL = -(Lke + t) - L, theta_L,
-                  theta_sl = modulo2(fe.theta - theta_L, pi / 2),
-                  theta_lk = modulo2(theta_L - (spline_d1(ek.spline,
-      kp.s_chord_kick) + ek.theta_chord), pi / 2),
-                  s_chord_source = t)))
+  return drift_source_at(k, t, Lke, geom, kp, false), t
 end
 
 """
@@ -554,45 +546,4 @@ position; csr_and_space_charge_mod.f90:952).
   k, ddz = ddz_calc_csr(k, s, geom, kp)
   r = geom.bmad_compat ? ddz : oftype(ddz, s)
   return convert(typeof(k), merge(k, (; s_chord_source = r))), r
-end
-
-"""
-    root_source(k, s_root, s_last, geom, kp) -> (k, s_source)
-
-Source at the root `s_root` of `ddz_calc_csr` in element
-`k.ix_ele_source`. Bmad leaves `k` describing zbrent's last evaluation
-`s_last`, not the returned root. These differ by up to the tolerance,
-or completely when the root is an endpoint with ddz exactly 0 (zbrent
-then returns without evaluating there). BeamTracking evaluates at the root
-unless compat.
-
-# Arguments
-- `k`: work struct (`csr_kick1`) with the source element
-  `k.ix_ele_source` and the lag `k.dz_particles` [m].
-- `s_root`: root [m] along the element's chord, from `zbrent`
-  (`s_source_calc`).
-- `s_last`: zbrent's last evaluation [m] (`zbrent`'s `x_last`).
-- `geom`, `kp`: as in `ddz_calc_csr`.
-
-# Returns
-- `(k, s_source)`: `k` describing the source with
-  `s_chord_source = s_source`, and the root [m] in the number type
-  promoted from `s_root` and the separation.
-"""
-@inline function root_source(k::NamedTuple, s_root, s_last,
-                             geom::CSRGeometry, kp::NamedTuple)
-  k, ddz_root = ddz_calc_csr(k, s_root, geom, kp)
-  # Mixed precision: zbrent's root can have another type than ddz
-  # (e.g. a Float64 root from the 0.0 end of the bracket for a
-  # BigFloat geometry). The root is returned in the promoted type,
-  # and k is evaluated again at it when the types differ.
-  s_source = convert(promote_type(typeof(s_root), typeof(ddz_root)),
-                     s_root)
-  if geom.bmad_compat || !(s_source isa typeof(s_root))
-    k, _ = ddz_calc_csr(k,
-                        (geom.bmad_compat ? s_last : s_root) +
-                        (s_source - s_root), geom, kp)
-  end
-  return convert(typeof(k), merge(k, (; s_chord_source = s_source))),
-         s_source
 end

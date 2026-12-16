@@ -8,7 +8,7 @@
 
 One work item per bin `i` (`_csr_convolve_kernel!`; see
 `csr_launch!`): `kick[i] = coef Σ_{k=1}^{i} I_int[k]
-edge_grad[i+1-k]` (causal sum). Launched by `csr_convolve!`.
+edge_grad[i+1-k]` (causal sum). Launched by `csr_binned_kick`.
 
 # Arguments
 - `kick`: kick per bin (overwritten), length `n_bin`.
