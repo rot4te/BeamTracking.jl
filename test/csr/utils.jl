@@ -54,35 +54,36 @@ end
               species, params; kick_factor = 1.0) -> NamedTuple
 
 One CSR kick on plain arrays, as tracking applies it: the Δpz per bin
-of `CSR.csr_binned_kick`, applied by launching the tracking kernel
-`CSR.csr_pz_kick!` on a `Bunch` of the scalar `z` and `pz` (in the
-number type of `pz`; `alive` false is `STATE_LOST`), with the table
-built as `CSR.csr_table` builds it (in the scalar type). Errors if a
-live particle is outside the table (`CSR.count_outside`; the kernel
-would skip it).
-Returns `CSR.csr_step_result`.
+of `csr_binned_kick`, applied by launching the tracking kernel
+`BeamTracking.csr_pz_kick!` on a `Bunch` of the scalar `z` and `pz`
+(in the number type of `pz`; `alive` false is `STATE_LOST`), with the
+table built as `BeamTracking.csr_table` builds it (in the scalar
+type). Errors if a live particle is outside the table
+(`BeamTracking.count_outside`; the kernel would skip it).
+Returns `csr_step_result`.
 """
 function csr_kick!(pz, z, q, alive, geom, ix_ele_kick, ds, s_kick,
                    gamma, species, params; kick_factor = 1.0)
-  st = CSR.csr_binned_kick(z, q, alive, geom, ix_ele_kick, ds, s_kick,
-                           gamma, species, params; kick_factor)
+  st = csr_binned_kick(z, q, alive, geom, ix_ele_kick, ds, s_kick,
+                       gamma, species, params; kick_factor)
   T = eltype(pz)
   v = zeros(T, length(pz), 6)
-  v[:, BeamTracking.ZI] .= T.(CSR.Beamlines.scalarize.(z))
+  v[:, BeamTracking.ZI] .= T.(BeamTracking.csr_scalar.(z))
   v[:, BeamTracking.PZI] .= pz
   b = Bunch(v)
   b.coords.state[.!alive] .= STATE_LOST
-  zs = CSR.scalar_array(view(v, :, BeamTracking.ZI))
+  zs = BeamTracking.scalar_array(view(v, :, BeamTracking.ZI))
   Ts = eltype(zs)
-  zc, dz = CSR.bin_centers(st.bins), st.bins.dz
-  n = CSR.count_outside(CSR.get_backend(zs), zs, alive, zc, dz)
+  zc, dz = BeamTracking.bin_centers(st.bins), st.bins.dz
+  n = BeamTracking.count_outside(BeamTracking.get_backend(zs), zs,
+                                 alive, zc, dz)
   n == 0 || error("csr_kick!: $n live particle(s) outside the table")
-  table = (CSR.csr_table_array(zs, Ts, zc),
-           CSR.csr_table_array(zs, Ts, st.kick), Ts(dz))
+  table = (BeamTracking.csr_table_array(zs, Ts, zc),
+           BeamTracking.csr_table_array(zs, Ts, st.kick), Ts(dz))
   BeamTracking.launch!(b.coords,
-                       make_kernel_call(CSR.csr_pz_kick!, (table,)))
+    make_kernel_call(BeamTracking.csr_pz_kick!, (table,)))
   pz .= view(v, :, BeamTracking.PZI)
-  return CSR.csr_step_result(st)
+  return csr_step_result(st)
 end
 
 # ---------------------------------------------------------------------
@@ -214,13 +215,13 @@ end
 Re Z [Ohm] of the CSR work over `line` on a frozen bunch (linear
 response): a narrow Gaussian bump (rms 2 bins) at z = 0 in the window
 [zmin, zmax] (bin width `dz`); one kick per element at its entrance
-over its length (`CSR.csr_binned_kick`), summed; Re Z =
+over its length (`csr_binned_kick`), summed; Re Z =
 −(E/e) Re[D̂/Λ̂]/c with D the summed Δpz per bin and Λ the binned
 line density (f̂(k) = Σ f(z) e^{−ikz}). Row i: after element
 `checks[i]` (increasing).
 
 `y_lw`: instead of the 1D kernel, the exact Liénard–Wiechert field of
-the filament at height `y_lw` (`CSR.csr_image_table`, hat-integrated,
+the filament at height `y_lw` (`csr_image_table`, hat-integrated,
 weight +1), minus that of a straight line with the same element
 lengths if `subtract_straight` (the Coulomb field of the uniform
 motion, which the 1D kernel leaves out by construction).
@@ -239,35 +240,36 @@ function frozen_ReZ(line, E, species, ks; zmin, zmax, dz, checks,
             p_over_q_ref = line.line[1].p_over_q_ref)
   set = n_shield_images == 0 ? CSRSettings(; n_bin) :
         CSRSettings(; n_bin, n_shield_images, beam_chamber_height)
-  geom = CSR.csr_setup(set, b, line).geom
+  geom = BTBL.csr_setup(set, b, line).geom
   gamma = E / massof(species)
   geoms = ((geom, 1.0),)
   if y_lw !== nothing && subtract_straight
     st = Beamline([Drift(L = e.L) for e in line.line]; E_ref = E,
                   species_ref = species)
-    geoms = ((geom, 1.0), (CSR.csr_setup(set, b, st).geom, -1.0))
+    geoms = ((geom, 1.0), (BTBL.csr_setup(set, b, st).geom, -1.0))
   end
   acc = zeros(n_bin)
   zc = lam = nothing
   out = zeros(length(checks), length(ks))
   ic = 1
   for ix in eachindex(line.line)
-    a = CSR.csr_binned_kick(z, qb, alive, geom, ix, line.line[ix].L,
-                            0.0, gamma, species, set)
+    a = csr_binned_kick(z, qb, alive, geom, ix, line.line[ix].L,
+                        0.0, gamma, species, set)
     if y_lw === nothing
       acc .+= a.kick
     else
       for (gm, sg) in geoms
-        kp = CSR.csr_kick_point(gm, ix, 0.0, gamma; y_source = y_lw)
-        tab, _ = CSR.csr_image_table(gm, kp, a.bins.dz, n_bin;
-                                     bin_integrate = true)
+        kp = csr_kick_point(gm, ix, 0.0, gamma; y_source = y_lw)
+        tab, _ = csr_image_table(gm, kp, a.bins.dz, n_bin;
+                                 bin_integrate = true)
         kk = zeros(n_bin)
-        CSR.csr_image_convolve!(kk, tab, a.bins.charge, a.coef)
+        BeamTracking.csr_image_convolve!(kk, tab, a.bins.charge,
+                                         a.coef)
         acc .+= sg .* kk
       end
     end
     if zc === nothing
-      zc = CSR.bin_centers(a.bins)
+      zc = BeamTracking.bin_centers(a.bins)
       lam = a.bins.charge ./ a.bins.dz
     end
     if ic <= length(checks) && ix == checks[ic]
@@ -285,7 +287,7 @@ end
     wiggler_avg_I_csr(line, species, E, lambda_w, npiece, period,
                       nkick, dz, nb) -> I
 
-The free-space wake table `I_csr` (`CSR.csr_wake_table`, lags
+The free-space wake table `I_csr` (`csr_wake_table`, lags
 `(1:nb) dz`) averaged over `nkick` kick points spread uniformly over
 wiggler period `period` (1-based) of `line`.
 """
@@ -293,16 +295,16 @@ function wiggler_avg_I_csr(line, species, E, lambda_w, npiece, period,
                            nkick, dz, nb)
   b = Bunch(zeros(1, 6), nothing, ones(1); species,
             p_over_q_ref = line.line[1].p_over_q_ref)
-  geom = CSR.csr_setup(CSRSettings(n_bin = 100), b, line).geom
+  geom = BTBL.csr_setup(CSRSettings(n_bin = 100), b, line).geom
   gamma = E / massof(species)
   ds = lambda_w / npiece
   I = zeros(nb)
   for j in 0:nkick-1
     sk = j * lambda_w / nkick
     i = floor(Int, sk / ds)
-    kp = CSR.csr_kick_point(geom, (period - 1) * npiece + 1 + i,
-                            sk - i * ds, gamma)
-    I .+= CSR.csr_wake_table(geom, kp, dz, nb)[1]
+    kp = csr_kick_point(geom, (period - 1) * npiece + 1 + i,
+                        sk - i * ds, gamma)
+    I .+= csr_wake_table(geom, kp, dz, nb)[1]
   end
   return I ./ nkick
 end

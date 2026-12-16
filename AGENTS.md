@@ -712,25 +712,56 @@ touches both repositories; their versions are coupled (BeamTracking 0.10 works w
   `p_over_q_ref` was set, `s`) error and name the independent variable. A raw dependent quantity 
   would be stale as soon as another independent variable it uses changes (e.g. `p_over_q_ref` for `Bn1`).
 - Energy conversions (`E_to_R`, `R_to_v`, `pc_to_R`, delta conversions, …) are in Beamlines 
-  (unexported). BeamTracking only has `beta_gamma_to_v`.
+  (unexported). BeamTracking has `beta_gamma_to_v` and unexported
+  `R_to_gamma` (`src/csr/tracking.jl`, bitwise equal to
+  `Beamlines.R_to_E(sp, R) / massof(sp)`).
 - AtomicAndPhysicalConstants: `gyromagnetic_anomaly` is `NaN` for atomic species (spin tracking 
   gives NaN); `Species` equality compares every field.
 
-## CSR (`ext/BeamTrackingBeamlinesExt/csr/`, `csr_bl.jl`; types in `src/csr/types.jl`)
+## CSR (`src/csr/`, `src/kernels/csr_kick.jl`, `csr_bl.jl`)
 
-Moved from CSR.jl (archived). Every difference from Bmad is behind `bmad_compat`. User
-documentation: the `CSRSettings` docstring.
+Moved from CSR.jl (archived) and split into three layers. Every
+difference from Bmad is behind `bmad_compat`. User documentation: the
+`CSRSettings` docstring.
 
-- Path: `csr_setup` (survey, charges, and unless replaying the centroid orbit and geometry;
-  per `track!` call; in `prepare` once, with the `CSRSetupAtCall` first chain renewing the
-  charges at each call, or the whole setup if the reference or an element parameter depends
-  on time) -> per slice `csr_kick` pushes `csr_pz_kick!` first in the chain, with the
-  table from `csr_table` (a `PreParameter` when preparing) -> `csr_binned_kick` (binning on
-  the bunch's device, tables on CPU threads, convolution).
-- CSR works host-side between launches; the kernel only interpolates the table. `csr =
-  nothing` must leave `track!` and `prepare` unchanged (bitwise snapshot).
-- Scalarize at the entry points only (`csr_binned_kick`, `csr_bin_particles`, `CSRGeometry`,
-  `csr_kick_point`); the kick changes only the value of `pz`.
+- Three-layer split:
+  1. **Standalone 1D solver (`src/csr/`, no `Beamlines`)**: types
+     (`types.jl`), pure scalarization (`scalar.jl`: `csr_scalar`,
+     `scalar_array`), `utils/*`, `geometry.jl`, `binning.jl`,
+     `tables.jl`, `kick.jl`, `kernels/*`. Exported from `BeamTracking`:
+     `CSRSettings`, `CSRGeometry`, `CSRElementInfo`, `CSRSegments`,
+     `CSRBins`, `planar_survey`, `csr_bin_particles`, `csr_kick_point`,
+     `csr_wake_table`, `csr_image_table`, `csr_binned_kick`,
+     `csr_kick_coef`, `csr_step_result`.
+  2. **Tracking & kick layer (`src/kernels/csr_kick.jl`,
+     `src/csr/tracking.jl`, no `Beamlines`)**: particle kick kernel
+     (`csr_pz_kick!`, `csr_dpz`, `csr_table_array`), unexported
+     `R_to_gamma`, bunch/state helpers (`csr_state`, `macro_weights`,
+     `bunch_centroid`, `csr_charges`, `centroid_bunch`,
+     `csr_centroid_start`, `csr_replay_index`, `csr_init_state`), slice
+     kick policy (`csr_should_kick`, lazy `enabled` predicate), and
+     `csr_table`.
+  3. **Thin Beamlines extension
+     (`ext/BeamTrackingBeamlinesExt/csr_bl.jl`)**: `Beamlines.scalarize`
+     forwarders, Beamlines parameter unpacking (`csr_group`,
+     `CSR_TRACKED_GROUPS`, `csr_time_dependent`, `csr_ref_curvature`,
+     `csr_ref_exit`), Beamline survey & centroid `track!` driver
+     (`csr_setup`), slice delegation (`csr_kicked` -> `csr_should_kick`),
+     and chain/prepared glue (`csr_kick`, `CSRSetupAtCall`, `run!`).
+- Path: `csr_setup` (survey, charges, and unless replaying the centroid
+  orbit and geometry; per `track!` call; in `prepare` once, with the
+  `CSRSetupAtCall` first chain renewing the charges at each call, or the
+  whole setup if the reference or an element parameter depends on time)
+  -> per slice `csr_kicked` / `csr_should_kick` -> `csr_kick` pushes
+  `csr_pz_kick!` first in the chain, with the table from `csr_table` (a
+  `PreParameter` when preparing) -> `csr_binned_kick` (binning on the
+  bunch's device, tables on CPU threads, convolution).
+- CSR works host-side between launches; the kernel only interpolates the
+  table. `csr = nothing` must leave `track!` and `prepare` unchanged
+  (bitwise snapshot).
+- Scalarize at the entry points only (`csr_scalar` / `scalar_array` in
+  `csr_binned_kick`, `csr_bin_particles`, `CSRGeometry`,
+  `csr_kick_point`, `csr_dpz`); the kick changes only the value of `pz`.
 - Deposit: CPU chunks of 4096 particles summed in chunk order; tables in one lag block per
   thread (`csr_n_block`): the tables do not depend on the block count (searches end on the
   same bracket whatever the warm start; tested), so CPU results are independent of the
@@ -794,8 +825,11 @@ documentation: the `CSRSettings` docstring.
   0.67 rad element (user decision: documented limit, no splitting in `csr_setup`).
 - SIMD vs `use_KA`/scalar loop: not bitwise once pz varies (the bend kernels, ~1e-16, also
   without CSR); compare the KA path with its own recorded kicks applied by hand.
-- Tests: group `csr` (`test/csr/`); `csr_kick!` in `test/csr/utils.jl` is a test helper.
-  Changes to results need bitwise before/after snapshots of kicks, tables and tracking.
+- Tests: group `csr` (`test/csr/`); `test/csr/standalone_test.jl` tests
+  `csr_scalar`, `R_to_gamma`, `csr_should_kick`, Layer 2, and a
+  subprocess check without `Beamlines`; `csr_kick!` in
+  `test/csr/utils.jl` is a test helper. Changes to results need bitwise
+  before/after snapshots of kicks, tables and tracking.
 - Cost (Apple M1 Pro, Julia 1.13, chicane, 56 kicks, `n_bin = 100`; Dec 13 2026), ms per pass
   at 10^3/10^4/10^5 particles: 41/64/316 at -t1, 24/44/193 at -t8 (without CSR, -t1:
   1.1/9.9/101). Metal, 10^6 Float32 particles: 261 ms (22 without CSR).

@@ -45,8 +45,9 @@ function csr_bin_particles(z::AbstractVector, q::AbstractVector,
                            params::CSRSettings)
   z = scalar_array(z)
   q = scalar_array(q)
-  length(z) == length(q) == length(alive) ||
-    error("csr_bin_particles: z, q, alive must have equal lengths (got $(length(z)), $(length(q)), $(length(alive)))")
+  length(z) == length(q) == length(alive) || error(
+    "csr_bin_particles: z, q, alive must have equal lengths " *
+    "(got $(length(z)), $(length(q)), $(length(alive)))")
   n_bin = params.n_bin
   pbs = params.particle_bin_span
   n_bin_eff = n_bin - 2 - (pbs + 1)
@@ -87,7 +88,9 @@ function csr_bin_particles(z::AbstractVector, q::AbstractVector,
     csr_deposit!(backend, bins.charge, bins.n_particle, n_outside, z,
                  q, alive, z_min, dz, dz_particle, pbs)
   else
-    backend isa CPU || error("csr_bin_particles: element type $Tq needs the CPU backend (no atomic add)")
+    backend isa CPU || error(
+      "csr_bin_particles: element type $Tq needs the CPU backend " *
+      "(no atomic add)")
     for i in eachindex(z)
       alive[i] && deposit_particle!(PlainAdd(), bins.charge,
                                     bins.n_particle, n_outside, z[i],

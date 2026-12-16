@@ -1,7 +1,7 @@
 # One CSR kick (host side): bin, build the kick table, convolve. Port
 # of the per-step part of Bmad's track1_bunch_csr and csr_bin_kicks
-# (CSR only, with image charges); csr_table and csr_pz_kick!
-# (csr_bl.jl) apply it.
+# (CSR only, with image charges); csr_table (src/csr/tracking.jl) and
+# csr_pz_kick! (src/kernels/csr_kick.jl) apply it.
 
 """
     csr_convolve!(kick, I_int, edge_grad, coef)
@@ -93,10 +93,11 @@ end
 
 One 1D CSR kick up to the Δpz per bin: bin the live particles, build
 the kick tables for the kick point at reference position `s_kick` [m]
-from the entrance of element `ix_ele_kick`, and convolve. Tracking
-interpolates the result per particle (`csr_table`, `csr_pz_kick!`).
-The kick covers one step of length `ds` scaled by `L_chord / L`, as
-in Bmad.
+from the entrance of element `ix_ele_kick`, and convolve. Exported by
+`BeamTracking` as part of the standalone solver (no `Beamlines`
+required). Tracking interpolates the result per particle (`csr_table`,
+`csr_pz_kick!`). The kick covers one step of length `ds` scaled by
+`L_chord / L`, as in Bmad.
 
 With `params.n_shield_images > 0` the image-charge kicks of the
 shielding plates are added (Bmad's image part of `csr_bin_kicks`),

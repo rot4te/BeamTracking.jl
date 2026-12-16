@@ -341,7 +341,8 @@ function s_source_calc(k::NamedTuple, geom::CSRGeometry,
     k, s_source = root_source(k, s_root, s_last, geom, kp)
     return k, s_source
   end
-  error("s_source_calc: CSR source-point search failed (element walk did not converge)")
+  error("s_source_calc: CSR source-point search failed " *
+        "(element walk did not converge)")
 end
 
 """

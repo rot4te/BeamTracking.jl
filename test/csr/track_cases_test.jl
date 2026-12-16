@@ -34,10 +34,10 @@ end
     for (i, ele) in enumerate(bl.line)
       track!(b, ele; notify = false)
       pp = ele.PatchParams
-      g = isnothing(pp) ? CSR.csr_ref_curvature(ele.BendParams, i) :
+      g = isnothing(pp) ? BTBL.csr_ref_curvature(ele.BendParams, i) :
           0.0
-      f = CSR.csr_ref_exit(f, float(ele.L), g, pp)
-      fw = CSR.csr_ref_exit(fw, float(ele.L), -g, pp)
+      f = BTBL.csr_ref_exit(f, float(ele.L), g, pp)
+      fw = BTBL.csr_ref_exit(fw, float(ele.L), -g, pp)
       x, px, pz = b.coords.v[1, 1], b.coords.v[1, 2], b.coords.v[1, 6]
       cf = CSR.centroid_floor(f, x, px, pz)
       @test abs(cf.r[1]) < 1e-14
@@ -47,7 +47,7 @@ end
     end
     @test dev > 0.1
     @test f.theta ≈ -0.4 * 0.5 + 0.05 + 0.3 * 0.4 - 0.08
-    @test_throws ErrorException CSR.csr_ref_curvature(
+    @test_throws ErrorException BTBL.csr_ref_curvature(
       SBend(L = 0.4, g_ref = 0.3, tilt_ref = pi / 2).BendParams, 1)
   end
 
@@ -245,13 +245,13 @@ end
       # Prepared == track! over three calls (the reference moves on,
       # and with it the centroid orbit)
       p = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-      chains = CSR.prepare(p, tr_beamline(mk(), pqt); notify = false,
-                           csr = params, kw...)
-      @test chains[1].kc isa CSR.CSRSetupAtCall && chains[1].kc.full
-      @test count(c -> c.kc isa CSR.CSRSetupAtCall, chains) == 1
+      chains = BTBL.prepare(p, tr_beamline(mk(), pqt); notify = false,
+                            csr = params, kw...)
+      @test chains[1].kc isa BTBL.CSRSetupAtCall && chains[1].kc.full
+      @test count(c -> c.kc isa BTBL.CSRSetupAtCall, chains) == 1
       # (negative control: the setup of prepare at every call)
       q = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-      frozen = CSR.prepare(q, tr_beamline(mk(), pqt); notify = false,
+      frozen = BTBL.prepare(q, tr_beamline(mk(), pqt); notify = false,
                            csr = params, kw...)[2:end]
       for n in 1:3
         n > 1 && track!(b, tr_beamline(mk(), pqt); notify = false,
@@ -267,9 +267,9 @@ end
     # Static reference: only the charges are renewed
     pq = tr_pq(100)
     p = tr_line_bunch(1e-3, 1e-9, 201, pq)
-    chains = CSR.prepare(p, tr_beamline(mk(), pq); notify = false,
-                         csr = CSRSettings(; n_bin = 40))
-    @test chains[1].kc isa CSR.CSRSetupAtCall && !chains[1].kc.full
-    @test count(c -> c.kc isa CSR.CSRSetupAtCall, chains) == 1
+    chains = BTBL.prepare(p, tr_beamline(mk(), pq); notify = false,
+                          csr = CSRSettings(; n_bin = 40))
+    @test chains[1].kc isa BTBL.CSRSetupAtCall && !chains[1].kc.full
+    @test count(c -> c.kc isa BTBL.CSRSetupAtCall, chains) == 1
   end
 end

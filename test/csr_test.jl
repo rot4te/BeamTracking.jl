@@ -1,13 +1,15 @@
-# CSR (copied from CSR.jl 6c73ad8, test/). The computation is in the Beamlines extension: `CSR.x`
-# in these tests is the extension's `x`.
-using BeamTracking: CSRGeometry, CSRElementInfo, CSRBins
-const CSR = Base.get_extension(BeamTracking, :BeamTrackingBeamlinesExt)
-using .CSR: planar_survey, csr_bin_particles, csr_kick_coef, dspline_len,
-            csr_kick_point
+# CSR (ported from CSR.jl): the standalone solver and tracking layer
+# live in BeamTracking (CSR = BeamTracking); Beamlines unpacking and
+# prepare live in the Beamlines extension (BTBL).
+const CSR = BeamTracking
+const BTBL = Base.get_extension(BeamTracking,
+                                :BeamTrackingBeamlinesExt)
+using BeamTracking: dspline_len
 
 include("csr/utils.jl")
 
 @testset "CSR" begin
+  include("csr/standalone_test.jl")
   include("csr/geometry_test.jl")
   include("csr/binning_test.jl")
   include("csr/wake_test.jl")

@@ -13,22 +13,6 @@ using BeamTracking: csr_scalar, advance_floor, advance_floor_patch,
                     csr_state, csr_charges, csr_centroid_start,
                     csr_init_state, csr_should_kick, csr_table,
                     csr_pz_kick!
-# Temporary test/snapshot bridge (removed in Stage 4 once test/csr/
-# imports internal solver/tracking symbols from BeamTracking directly)
-using BeamTracking: scalar_array, macro_weights, bunch_centroid,
-                    csr_table_array, csr_dpz, CSR_SEGMENT_PHI,
-                    DEPOSIT_CHUNK, GL4, GL8, I_csr_calc, I_csr_gl,
-                    I_csr_integral, I_csr_value, PlainAdd,
-                    bin_centers, centroid_floor, chord_spline,
-                    count_outside, csr_image_convolve!, csr_kick1,
-                    csr_lag_theta, ddz_calc_csr, deposit_particle!,
-                    downstream_drift_source, dspline_len,
-                    image_charge_kick, image_layer_weight,
-                    middle_excess, middle_excess_loop, modulo2, nint,
-                    path_excess, s_ref_to_s_chord, s_source_calc,
-                    segment_excess, source_s, spline_d1, spline_val,
-                    triangle_overlap, upstream_drift_source, x_axis,
-                    z_axis, zbrent
 
 function track!( 
   bunch::Bunch, 

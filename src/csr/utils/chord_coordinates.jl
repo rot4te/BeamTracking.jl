@@ -74,7 +74,9 @@ function s_ref_to_s_chord(s_ref, e::CSRElementInfo;
       converged = abs(du) <= 1e-12 * abs(e.L_chord)
       converged && break
     end
-    converged || error("s_ref_to_s_chord: Newton iteration did not converge (s_ref = $s_ref)")
+    converged || error(
+      "s_ref_to_s_chord: Newton iteration did not converge " *
+      "(s_ref = $s_ref)")
   end
   # Return the root in the number type promoted with the offset's:
   # u is the literal 0.0 (Float64) at s_ref = 0, e.g. for a BigFloat

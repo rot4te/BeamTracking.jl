@@ -154,7 +154,7 @@ end
   w = Blednykh2022_Fig2(; n_period = 20, after = exit_drifts(1.0))
   bun = Bunch(zeros(1, 6), nothing, ones(1); species = w.species,
               p_over_q_ref = w.line.line[1].p_over_q_ref)
-  gw = CSR.csr_setup(CSRSettings(; n_bin = 40), bun, w.line).geom
+  gw = BTBL.csr_setup(CSRSettings(; n_bin = 40), bun, w.line).geom
   gam = w.E / massof(w.species)
   dz, nb = 2e-5, 30
   for (ix, tol) in ((160, 3e-7), (660, 2.5e-6))

@@ -1,6 +1,6 @@
 # Interpolation cell of the kick table (port of the CSR-only branch of
-# Bmad's csr_and_sc_apply_kicks; csr_dpz in csr_bl.jl applies it) and
-# the count of particles outside a table.
+# Bmad's csr_and_sc_apply_kicks; csr_dpz in src/kernels/csr_kick.jl
+# applies it) and the count of particles outside a table.
 
 """
     kick_cell(zp, z_center, dz) -> (i0, inside)

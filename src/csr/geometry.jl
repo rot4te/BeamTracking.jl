@@ -38,7 +38,9 @@ the geometry holds real numbers.
 """
 function CSRGeometry(L::AbstractVector, g::AbstractVector,
                      centroid::AbstractMatrix;
-                     ref_start::NamedTuple = (; r = SVector(0.0, 0.0, 0.0), theta = 0.0, s = 0.0),
+                     ref_start::NamedTuple =
+                       (; r = SVector(0.0, 0.0, 0.0), theta = 0.0,
+                        s = 0.0),
                      bmad_compat::Bool = false)
   L = scalar_array(L)
   g = scalar_array(g)
@@ -72,7 +74,9 @@ at one end, against it at the other).
 function CSRGeometry(L::AbstractVector, g::AbstractVector,
                      ref_exit::AbstractVector{<:NamedTuple},
                      centroid::AbstractMatrix;
-                     ref_start::NamedTuple = (; r = SVector(0.0, 0.0, 0.0), theta = 0.0, s = 0.0),
+                     ref_start::NamedTuple =
+                       (; r = SVector(0.0, 0.0, 0.0), theta = 0.0,
+                        s = 0.0),
                      bmad_compat::Bool = false)
   L = scalar_array(L)
   g = scalar_array(g)
@@ -83,7 +87,9 @@ function CSRGeometry(L::AbstractVector, g::AbstractVector,
   length(g) == n && length(ref_exit) == n ||
       error(
           "CSRGeometry: L, g and ref_exit must have the same length")
-  size(centroid) == (n + 1, 6) || error("CSRGeometry: centroid must be an (n+1) × 6 matrix with n = length(L)")
+  size(centroid) == (n + 1, 6) || error(
+    "CSRGeometry: centroid must be an (n+1) × 6 matrix with " *
+    "n = length(L)")
   T = float(promote_type(eltype(L), eltype(g),
                          mapreduce(f -> promote_type(eltype(f.r),
                                                      typeof(f.theta),

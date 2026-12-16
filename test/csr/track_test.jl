@@ -30,7 +30,7 @@ function tr_manual(mk, pq, bunch; params, species = TR_E,
                    gamma_of = (b, bl) -> tr_gamma(b), late = false,
                    kw...)
   bl = tr_beamline(mk(), pq)
-  st = CSR.csr_setup(params, bunch, bl; kw...)
+  st = BTBL.csr_setup(params, bunch, bl; kw...)
   v = bunch.coords.v
   n = size(v, 1)
   kick!(ix) = csr_kick!(view(v, :, 6), view(v, :, 5), st.q, trues(n),
@@ -82,8 +82,8 @@ end
     off = CSRSettings(; n_bin = 40, on = ele -> false)
     track!(b1, tr_beamline(mk(), pq); notify = false)
     track!(b2, tr_beamline(mk(), pq); notify = false, csr = off)
-    track!(b3, CSR.prepare(b3, tr_beamline(mk(), pq); notify = false))
-    track!(b4, CSR.prepare(b4, tr_beamline(mk(), pq); notify = false,
+    track!(b3, BTBL.prepare(b3, tr_beamline(mk(), pq); notify = false))
+    track!(b4, BTBL.prepare(b4, tr_beamline(mk(), pq); notify = false,
                            csr = off))
     @test b1.coords.v == b2.coords.v == b3.coords.v == b4.coords.v
     @test b1.t_ref == b2.t_ref == b3.t_ref == b4.t_ref
@@ -105,7 +105,7 @@ end
     b = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
     track!(b, tr_beamline(mk(), pq); notify = false, csr = params)
 
-    @test CSR.csr_setup(params, tr_line_bunch(1e-3, 1e-9, 201, pq),
+    @test BTBL.csr_setup(params, tr_line_bunch(1e-3, 1e-9, 201, pq),
                         tr_beamline(mk(), pq)).first_bend == 2
     manual(late) = tr_manual(mk, pq,
                              tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4);
@@ -163,7 +163,7 @@ end
     end
     @test length(rec) == 4        # emptied at each track! call
     p = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-    chains = CSR.prepare(p, tr_beamline(mk(), pq); notify = false,
+    chains = BTBL.prepare(p, tr_beamline(mk(), pq); notify = false,
                          csr = params)
     @test isempty(rec)            # emptied at prepare
     for n in 1:3

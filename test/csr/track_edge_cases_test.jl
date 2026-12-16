@@ -19,7 +19,7 @@
     end
     mk_drift() = [Drift(L = 0.1), Drift(L = 0.3), SBend(L = 0.2,
                   g_ref = -0.5, Kn0 = -0.5), Drift(L = 0.2)]
-    setup(line) = CSR.csr_setup(CSRSettings(; n_bin = 40),
+    setup(line) = BTBL.csr_setup(CSRSettings(; n_bin = 40),
       tr_line_bunch(1e-3, 1e-9, 201, pq), tr_beamline(line, pq))
     curv(st) = [e.g for e in st.geom.ele]
     si, sd, sb = setup(mk_ign(true)), setup(mk_drift()), setup(mk_ign(false))
@@ -29,7 +29,7 @@
     @test curv(sb) != curv(sd)
     # (getproperty itself does not apply ignore_params)
     @test !isnothing(mk_ign(true)[2].BendParams)
-    @test isnothing(CSR.csr_group(tr_beamline(mk_ign(true), pq).line[2],
+    @test isnothing(BTBL.csr_group(tr_beamline(mk_ign(true), pq).line[2],
                                   BendParams, Beamlines.DEFAULT_CONTEXT))
   end
 
@@ -142,7 +142,7 @@
                   params)
     @test h.coords.v == b.coords.v
     p = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-    track!(p, CSR.prepare(p, tr_beamline(mk(), pq); notify = false,
+    track!(p, BTBL.prepare(p, tr_beamline(mk(), pq); notify = false,
                           csr = params))
     @test p.coords.v == b.coords.v
     f = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
@@ -188,7 +188,7 @@
     @test all(maximum(abs, p.kick .- q.kick) <= 1e-12 * K
               for (p, q) in zip(ra, rk))
     p = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-    track!(p, CSR.prepare(p, tr_beamline(mk(), pq); notify = false,
+    track!(p, BTBL.prepare(p, tr_beamline(mk(), pq); notify = false,
                           csr = CSRSettings(; n_bin = 40));
            use_KA = true)
     @test p.coords.v == k.coords.v
@@ -206,17 +206,17 @@
              SBend(L = 0.3, g_ref = 1.0, Kn0 = 1.0 + 1e7 * Time()),
              Drift(L = 0.2), SBend(L = 0.2, g_ref = -0.5, Kn0 = -0.5),
              Drift(L = 0.2)]
-    @test CSR.csr_time_dependent(tr_beamline(mkt(), pq))
-    @test !CSR.csr_time_dependent(tr_beamline(mk(), pq))
+    @test BTBL.csr_time_dependent(tr_beamline(mkt(), pq))
+    @test !BTBL.csr_time_dependent(tr_beamline(mk(), pq))
     params = CSRSettings(; n_bin = 40, centroid_start = zeros(6))
     b = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
     p = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
     q = tr_line_bunch(1e-3, 1e-9, 201, pq; x = 1e-4)
-    chains = CSR.prepare(p, tr_beamline(mkt(), pq); notify = false,
-                         csr = params)
-    @test chains[1].kc isa CSR.CSRSetupAtCall && chains[1].kc.full
-    frozen = CSR.prepare(q, tr_beamline(mkt(), pq); notify = false,
-                         csr = params)[2:end]
+    chains = BTBL.prepare(p, tr_beamline(mkt(), pq); notify = false,
+                          csr = params)
+    @test chains[1].kc isa BTBL.CSRSetupAtCall && chains[1].kc.full
+    frozen = BTBL.prepare(q, tr_beamline(mkt(), pq); notify = false,
+                          csr = params)[2:end]
     for n in 1:3
       track!(b, tr_beamline(mkt(), pq); notify = false, csr = params)
       track!(p, chains)
@@ -225,9 +225,9 @@
       @test (q.coords.v == b.coords.v) == (n == 1)
     end
     @test b.t_ref > 1e-9   # (the strength changed by > 1%)
-    chains = CSR.prepare(p, tr_beamline(mk(), pq); notify = false,
-                         csr = params)
-    @test chains[1].kc isa CSR.CSRSetupAtCall && !chains[1].kc.full
+    chains = BTBL.prepare(p, tr_beamline(mk(), pq); notify = false,
+                          csr = params)
+    @test chains[1].kc isa BTBL.CSRSetupAtCall && !chains[1].kc.full
   end
 
   @testset "No dynamic dispatch in universal! with a CSR kick" begin
@@ -235,14 +235,14 @@
     b = tr_line_bunch(1e-3, 1e-9, 201, pq)
     params = CSRSettings(; n_bin = 40)
     track!(b, bl; notify = false, csr = params)
-    st = CSR.csr_setup(params, b, bl)
+    st = BTBL.csr_setup(params, b, bl)
     ele = bl.line[5]   # a drift after the bends
     up = Beamlines.deval(ele.UniversalParams, bl.context)
     blp = Beamlines.deval(ele.BeamlineParams, bl.context)
-    ref = CSR.TrackReference(TR_E, pq, 1)
+    ref = BTBL.TrackReference(TR_E, pq, 1)
     c = (; st, ix = 5, k = 1, n_slices = 1)
-    @test_opt target_modules = (CSR,) CSR.universal!(b,
-      ele.tracking_method, ele, CSR._SliceUniversalParams(up, 1),
+    @test_opt target_modules = (BeamTracking, BTBL) BTBL.universal!(b,
+      ele.tracking_method, ele, BTBL._SliceUniversalParams(up, 1),
       nothing, nothing, nothing, nothing, nothing, nothing, blp,
       nothing, nothing, nothing, nothing, nothing, ref, Val(false),
       Val(false), Val(false), 1, b, c)

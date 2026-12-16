@@ -1,10 +1,12 @@
 # Types: settings, centroid geometry, bins.
 
-# Floor positions are NamedTuples `(; r, theta, s)`: position `r = (X, Y, Z)` [m] (an
-# `SVector{3}`), horizontal orientation angle `theta` [rad] and the reference `s` [m] from the
-# start of the lattice that the position belongs to (an element end, the kick point or a
-# source point). Produced by `planar_survey`, `advance_floor`, `advance_floor_patch`,
-# `centroid_floor`, `csr_kick_point` and the source-point functions.
+# Floor positions are NamedTuples `(; r, theta, s)`: position
+# `r = (X, Y, Z)` [m] (an `SVector{3}`), horizontal orientation angle
+# `theta` [rad] and the reference `s` [m] from the start of the
+# lattice that the position belongs to (an element end, the kick point
+# or a source point). Produced by `planar_survey`, `advance_floor`,
+# `advance_floor_patch`, `centroid_floor`, `csr_kick_point` and the
+# source-point functions.
 
 """
     CSRElementInfo
@@ -153,11 +155,17 @@ end
                 record = nothing, replay = nothing)
 
 One-dimensional coherent synchrotron radiation (CSR) kicks during
-tracking, ported from Bmad's `csr_method = one_dim`, optionally shielded
-by parallel plates: `track!(bunch, bl; csr = CSRSettings(...))`, or
-`chains = prepare(bunch, bl; csr)` and `track!(bunch, chains)`
-(`prepare` is in the extension: `Base.get_extension(BeamTracking,
-:BeamTrackingBeamlinesExt).prepare`).
+tracking, ported from Bmad's `csr_method = one_dim`, optionally
+shielded by parallel plates: `track!(bunch, bl; csr = CSRSettings(...))`,
+or `chains = prepare(bunch, bl; csr)` and `track!(bunch, chains)`
+(`prepare` is in the Beamlines extension:
+`Base.get_extension(BeamTracking, :BeamTrackingBeamlinesExt).prepare`).
+
+The standalone 1D CSR solver (`CSRGeometry`, `planar_survey`,
+`csr_bin_particles`, `csr_kick_point`, `csr_wake_table`,
+`csr_image_table`, `csr_binned_kick`, `csr_kick_coef`,
+`csr_step_result`) is exported by `BeamTracking` and works without
+loading `Beamlines`.
 
 One kick at the entrance of each slice (`n_slices`), covering the
 slice, with γ from `bunch.p_over_q_ref` there (also under a ramp):
@@ -247,17 +255,21 @@ Base.@kwdef struct CSRSettings{F,C,D,R,P}
                        all_bin_quadrature, bmad_compat, on,
                        centroid_start, diagnostics, record, replay)
     n_bin_eff = n_bin - 2 - (particle_bin_span + 1)
-    n_bin_eff >= 1 || error("CSRSettings: n_bin (= $n_bin) must be greater than 3 + particle_bin_span (= $particle_bin_span)")
+    n_bin_eff >= 1 || error(
+      "CSRSettings: n_bin (= $n_bin) must be greater than " *
+      "3 + particle_bin_span (= $particle_bin_span)")
     particle_bin_span >= 1 ||
         error("CSRSettings: particle_bin_span must be at least 1")
     n_shield_images >= 0 ||
         error("CSRSettings: n_shield_images must be non-negative")
-    n_shield_images == 0 || beam_chamber_height > 0 ||
-      error("CSRSettings: beam_chamber_height must be positive when n_shield_images > 0")
+    n_shield_images == 0 || beam_chamber_height > 0 || error(
+      "CSRSettings: beam_chamber_height must be positive when " *
+      "n_shield_images > 0")
     0 <= image_sum_order <= 60 ||
         error("CSRSettings: image_sum_order must be in 0:60")
-    isnothing(centroid_start) || length(centroid_start) == 6 ||
-      error("CSRSettings: centroid_start must have length 6 (got $(length(centroid_start)))")
+    isnothing(centroid_start) || length(centroid_start) == 6 || error(
+      "CSRSettings: centroid_start must have length 6 " *
+      "(got $(length(centroid_start)))")
     isnothing(record) || isnothing(replay) ||
       error("CSRSettings: record and replay cannot both be set")
     return new{typeof(on),typeof(centroid_start),typeof(diagnostics),
