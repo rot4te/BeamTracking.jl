@@ -6,27 +6,27 @@ using BeamTracking: beta_gamma_to_v, make_kernel_call, KernelChain, push, TimeDe
                     mean_and_cov, ibs_integrals, push_transforms_in, push_transforms_out, @set
                     
 import BeamTracking: track!
-# CSR: the standalone solver and tracking layer are in BeamTracking
-# (src/csr/, src/kernels/csr_kick.jl); Beamlines unpacking here
-# (csr_bl.jl, csr/setup.jl). Internal names used here and through this
-# module (Base.get_extension) by the tests
-using BeamTracking: csr_scalar, scalar_array, R_to_gamma, csr_state,
-                    macro_weights, bunch_centroid, csr_charges,
-                    centroid_bunch, csr_centroid_start,
-                    csr_replay_index, csr_init_state, csr_should_kick,
-                    csr_table, csr_table_array, csr_dpz, csr_pz_kick!,
-                    CSR_SEGMENT_PHI, DEPOSIT_CHUNK, GL4, GL8,
-                    I_csr_calc, I_csr_gl, I_csr_integral, I_csr_value,
-                    PlainAdd, advance_floor, advance_floor_patch,
+# CSR: the standalone solver and tracking layer live in BeamTracking
+# (src/csr/, src/kernels/csr_kick.jl); Beamlines unpacking lives in
+# csr_bl.jl.
+using BeamTracking: csr_scalar, advance_floor, advance_floor_patch,
+                    csr_state, csr_charges, csr_centroid_start,
+                    csr_init_state, csr_should_kick, csr_table,
+                    csr_pz_kick!
+# Temporary test/snapshot bridge (removed in Stage 4 once test/csr/
+# imports internal solver/tracking symbols from BeamTracking directly)
+using BeamTracking: scalar_array, macro_weights, bunch_centroid,
+                    csr_table_array, csr_dpz, CSR_SEGMENT_PHI,
+                    DEPOSIT_CHUNK, GL4, GL8, I_csr_calc, I_csr_gl,
+                    I_csr_integral, I_csr_value, PlainAdd,
                     bin_centers, centroid_floor, chord_spline,
                     count_outside, csr_image_convolve!, csr_kick1,
-                    csr_lag_theta, csr_wake_breaks, ddz_calc_csr,
-                    deposit_particle!, downstream_drift_source,
-                    dspline_len, image_charge_kick,
-                    image_layer_weight, kick_cell, middle_excess,
-                    middle_excess_loop, modulo2, nint, path_excess,
-                    s_ref_to_s_chord, s_source_calc, segment_excess,
-                    source_s, spline_d1, spline_val, to_backend,
+                    csr_lag_theta, ddz_calc_csr, deposit_particle!,
+                    downstream_drift_source, dspline_len,
+                    image_charge_kick, image_layer_weight,
+                    middle_excess, middle_excess_loop, modulo2, nint,
+                    path_excess, s_ref_to_s_chord, s_source_calc,
+                    segment_excess, source_s, spline_d1, spline_val,
                     triangle_overlap, upstream_drift_source, x_axis,
                     z_axis, zbrent
 
@@ -79,7 +79,7 @@ function track!(
   ref = resolve_reference!(bunch, Beamlines.trygetproperty(bl, :species_ref), Beamlines.trygetproperty(bl, :p_over_q_ref), notify)
   context = bl.context
   # CSR (csr::CSRSettings): survey, centroid orbit and geometry, once
-  # per call (csr/setup.jl)
+  # per call (csr_bl.jl)
   st = isnothing(csr) ? nothing :
     csr_setup(csr, bunch, bl; scalar_params,
               ramp_particle_energy_without_rf,
@@ -130,7 +130,5 @@ include("implicit_bl.jl")
 include("exact_bl.jl")
 include("rk4_bl.jl")
 include("sagancavity_bl.jl")
-
-include("csr/setup.jl")
 
 end

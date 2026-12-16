@@ -67,7 +67,7 @@ include("kernels/transforms.jl")
 include("kernels/integrators.jl")
 include("kernels/ibs_kick.jl")
 # 1D CSR solver and tracking layer (src/csr/, src/kernels/csr_kick.jl;
-# only Beamlines unpacking lives in ext/BeamTrackingBeamlinesExt/)
+# Beamlines unpacking is in ext/BeamTrackingBeamlinesExt/csr_bl.jl)
 include("csr/types.jl")
 include("csr/scalar.jl")
 include("kernels/implicit.jl")
