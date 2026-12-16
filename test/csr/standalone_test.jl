@@ -134,14 +134,25 @@
     @test_throws ErrorException BeamTracking.csr_should_kick(
       st_rep, 2, 2, 3, 0.4)
 
-    # Launch csr_pz_kick!: SIMD == non-SIMD, 0 allocs, JET clean
+    # Launch csr_pz_kick!: SIMD == non-SIMD == explicit linear interp
+    # (truncation toward zero, lost particles untouched), 0 allocs, JET
+    zc, kick_v, dz = table
+    pz_ref = copy(v0[:, BeamTracking.PZI])
     b_simd = deepcopy(b)
-    b_nosimd = deepcopy(b)
+    b_simd.coords.state[[3, 50, 117]] .= STATE_LOST
+    for i in findall(b_simd.coords.state .== STATE_ALIVE)
+      zv = v0[i, BeamTracking.ZI]
+      i0 = trunc(Int, (zv - zc[1]) / dz) + 1
+      r1 = (zv - zc[i0]) / dz
+      pz_ref[i] += (1 - r1) * kick_v[i0] + r1 * kick_v[i0+1]
+    end
+    b_nosimd = deepcopy(b_simd)
     kc = make_kernel_call(BeamTracking.csr_pz_kick!, (table,))
     BeamTracking.launch!(b_simd.coords, kc; use_explicit_SIMD = true)
     BeamTracking.launch!(b_nosimd.coords, kc;
                          use_explicit_SIMD = false)
     @test isequal(b_simd.coords.v, b_nosimd.coords.v)
+    @test b_simd.coords.v[:, BeamTracking.PZI] == pz_ref
     @test any(b_simd.coords.v[:, BeamTracking.PZI] .!=
               v0[:, BeamTracking.PZI])
 
@@ -152,6 +163,87 @@
       $coords_b, $kc; use_explicit_SIMD = false)) == 0
     @test_opt target_modules = (BeamTracking,) BeamTracking.launch!(
       b_simd.coords, kc; use_explicit_SIMD = true)
+  end
+
+  @testset "Geometry edge cases, isbits, inference, and eval cap" begin
+    # isbits GPU-readiness and work-struct field-type preservation
+    for T in (Float64, Float32)
+      @test isbitstype(typeof(CSR.csr_kick1(T)))
+      gT = CSRGeometry(T[0.2, 0.3, 0.2], T[0.0, 1.5, 0.0],
+                       zeros(T, 4, 6))
+      @test isbitstype(typeof(csr_kick_point(gT, 2, T(0.1), T(200))))
+      @test isbitstype(CSRElementInfo{T})
+    end
+    k = CSR.csr_kick1(Float64; ix_ele_source = 3, dz_particles = 1e-3)
+    k2 = convert(typeof(k), merge(k, (; L = 2, ix_ele_source = 1)))
+    @test k2.L === 2.0 && k2.ix_ele_source == 1 &&
+          k2.dz_particles == 1e-3 && k.L == 0
+
+    # Zero-length element L_chord == 0
+    c0 = zeros(4, 6)
+    c0[:, 1] .= [1e-4, 2e-4, 2e-4, 3e-4]
+    g0 = CSRGeometry([0.3, 0.0, 0.3], [1.0, 0.0, 1.0], c0)
+    @test g0.ele[2].L_chord == 0
+
+    # > pi arc CSRSegments fallback & backstep n_back check
+    big = CSRGeometry(circle_lattice(10.0, 0.1, 350)...)
+    dr = big.ele[end].floor1.r - big.ele[1].floor0.r
+    th = atan(dr[1], dr[3])
+    @test !first(CSR.segment_excess(big.seg, 1, 350, th))
+    @test CSR.middle_excess(0.0, big, 1:350, th) ===
+          CSR.middle_excess_loop(0.0, big, 1:350, th)
+    arc = CSRGeometry(circle_lattice(10.0, 0.1, 80)...)
+    sg = arc.seg
+    nb = copy(sg.n_back); nb[31:end] .+= 1
+    sgb = CSRSegments(sg.seg, sg.start, sg.theta_ref, sg.phi_max,
+                      sg.sums, nb)
+    @test !first(CSR.segment_excess(sgb, 20, 40, 0.3))
+    @test first(CSR.segment_excess(sgb, 31, 40, 0.3))
+
+    # @inferred on public entry points (Float64, Float32 scalars, Dual)
+    L3 = [0.2, 0.3, 0.2]; g3 = [0.0, 1.5, 0.0]
+    c3 = zeros(4, 6)
+    c3[:, 1] = [0.0, 4e-4, 1.1e-3, 2e-3]
+    c3[:, 2] = [2e-3, 1.5e-3, 3e-3, 3e-3]
+    z, q, alive = gaussian_line_bunch(1e-3, 1e-9, 200)
+    p = CSRSettings(; n_bin = 20)
+    dd(x) = D{:a}(x, 1.0)
+    for (f32, fd) in ((identity, identity), (Float32, identity),
+                      (identity, dd))
+      g = @inferred CSRGeometry(fd.(L3), fd.(g3), fd.(c3))
+      kp = @inferred csr_kick_point(g, 3, f32(fd(0.1)), f32(fd(200));
+                                    kick_factor = f32(fd(0.5)))
+      kpi = @inferred csr_kick_point(g, 3, f32(fd(0.1)),
+                                     f32(fd(200));
+                                     y_source = f32(fd(0.01)))
+      @inferred csr_wake_table(g, kp, f32(1e-4), 20)
+      @inferred csr_image_table(g, kpi, f32(1e-4), 20;
+                                bin_integrate = true)
+      bk = @inferred csr_binned_kick(fd.(z), fd.(q), alive, g, 2,
+                                     f32(fd(0.1)), f32(fd(0.17)),
+                                     f32(fd(200.0)), e_sp, p;
+                                     kick_factor = f32(fd(0.5)))
+      @inferred csr_step_result(bk)
+    end
+
+    # Round-off-level first-bin quadgk evaluation cap allocation guard
+    c6 = zeros(6, 6)
+    c6[:, 1] = 1e-4 .- 1e-5 .* [0.0, 1.0, 1.5, 3.5, 4.0, 5.0]
+    c6[:, 2] .= -1e-5
+    g6 = CSRGeometry([1.0, 0.5, 2.0, 0.5, 1.0],
+                     [0.0, 0.1, 0.0, -0.1, 0.0], c6)
+    function bin1(ix, s)
+      kp = csr_kick_point(g6, ix, s, 300.0)
+      f() = csr_wake_table(g6, kp, 8.3e-5, 1; n_block = 1)[2][1]
+      v = f()
+      return v, @allocated(f())
+    end
+    real_kicks = [bin1(ix, s) for (ix, s) in ((3, 0.2), (4, 0.2),
+                                              (5, 0.1))]
+    top = maximum(abs ∘ first, real_kicks)
+    v, bytes = bin1(2, 0.0)
+    @test abs(v) < 1e-12 * top
+    @test bytes < 5 * maximum(last, real_kicks)
   end
 
   @testset "Subprocess isolation (no Beamlines)" begin

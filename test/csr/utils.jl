@@ -49,6 +49,8 @@ function gaussian_line_bunch(sigma, Q, n)
   return z, q, fill(true, n)
 end
 
+maxrel(a, b) = maximum(abs, a .- b) / maximum(abs, b)
+
 """
     csr_kick!(pz, z, q, alive, geom, ix_ele_kick, ds, s_kick, gamma,
               species, params; kick_factor = 1.0) -> NamedTuple
@@ -351,15 +353,6 @@ function sz_S(q, kw, nu)
   d = q^2 - kw^2
   abs(d) < 1e-9 * kw^2 && return (pi * nu / kw)^2 / (4kw^2)
   return sin(pi * nu * q / kw)^2 / d^2
-end
-"""
-F of Eq. (32) in free space (the a, b → ∞ limit of the mode sum), by
-`quadgk` with a break at the peak q = kw.
-"""
-function sz_F_free(k, kw, nu)
-  pts = kw < k ? (0.0, kw, k) : (0.0, k)
-  return kw^2 * k / (8pi) *
-         first(quadgk(q -> sz_S(q, kw, nu), pts...; rtol = 1e-12))
 end
 """
 F of Eq. (32) between parallel plates of full gap `b` (a → ∞); per

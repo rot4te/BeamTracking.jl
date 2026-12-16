@@ -114,36 +114,6 @@ end
     @test b.coords.v == h.coords.v
     @test b.t_ref == h.t_ref
     @test b.coords.v != manual(true).coords.v
-
-    # The kernel alone, with explicit SIMD (the table read by gathers)
-    # and the scalar loop: bitwise equal to the interpolation written
-    # out (Bmad's cell: truncation toward zero); lost particles are
-    # not kicked
-    n = 203
-    zb = collect(range(-5e-3, 5e-3; length = n)) .+ 1e-6 .* sin.(1:n)
-    bins = csr_bin_particles(zb, fill(1e-12, n), trues(n), params)
-    zc, dz = CSR.bin_centers(bins), bins.dz
-    kick = 1e-5 .* cos.(1:length(zc))
-    alive = trues(n)
-    alive[[3, 50, 117]] .= false
-    pz0 = 1e-4 .* sin.(1:n)
-    pz_ref = copy(pz0)
-    for i in findall(alive)
-      i0 = trunc(Int, (zb[i] - zc[1]) / dz) + 1
-      r1 = (zb[i] - zc[i0]) / dz
-      pz_ref[i] += (1 - r1) * kick[i0] + r1 * kick[i0+1]
-    end
-    kc = make_kernel_call(CSR.csr_pz_kick!,
-                          ((zc, kick, dz),))
-    for use_explicit_SIMD in (true, false)
-      v = zeros(n, 6)
-      v[:, 5] = zb
-      v[:, 6] = pz0
-      bk = Bunch(v)
-      bk.coords.state[.!alive] .= STATE_LOST
-      BeamTracking.launch!(bk.coords, kc; use_explicit_SIMD)
-      @test bk.coords.v[:, 6] == pz_ref
-    end
   end
 
   @testset "Prepared equals track!" begin

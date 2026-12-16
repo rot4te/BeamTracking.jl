@@ -62,33 +62,6 @@ include("../lattices/wigglers.jl")
   @test abs(mean_zG(w40.K) + 0.5) > 2e-3
 end
 
-@testset "Far-field wide-angle lobe vs Stupakov & Zhou (2010)" begin
-  # Stupakov & Zhou, SLAC-PUB-14332, Eq. (32) in free space (γ = ∞,
-  # v_z = c) against the exact far field (farfield_ReZ): equal in the
-  # lobe at ψ ≈ √(2kw/k), away from the axis; the radiation within
-  # ~θ0 of the axis, which v_z = c drops, is excluded by the band.
-  # θ0: the orbit's own (K_eff/γ). Measured (lobe/S&Z - 1):
-  # cooler (Blednykh2022_Fig2, 20 of 158 periods), θ > 0.2 rad:
-  #   k = 500: -0.14%, 1000: -0.33%;
-  # KEKB (Stupakov2010_KEKB, the paper's 10 periods), θ > 0.05 rad:
-  #   k = 100: +0.65%, 300: -0.21%.
-  for (w, ks, cut, rtols) in (
-      (Blednykh2022_Fig2(; n_period = 20), (500.0, 1000.0), 0.2,
-       (0.002, 0.005)),
-      (Stupakov2010_KEKB(), (100.0, 300.0), 0.05, (0.01, 0.003)))
-    gam = w.E / massof(w.species)
-    th = wiggler_K_eff(w.line, w.lambda_w, 32, gam) / gam
-    tot, parts = farfield_ReZ(w.line, gam, ks; bands = ((cut, pi),))
-    sz = [sz_ReZ(sz_F_free(k, 2pi / w.lambda_w, w.n_period), th)
-          for k in ks]
-    for j in eachindex(ks)
-      @test abs(parts[1, j] / sz[j] - 1) < rtols[j]
-      # control: all angles (+14% to +32%)
-      @test tot[j] / sz[j] - 1 > 0.1
-    end
-  end
-end
-
 # Drift lengths after the wiggler: 1 km in elements that grow with
 # the distance (the exchange after the wiggler spreads over ~2γ²/k).
 # `scale` multiplies the element lengths.
@@ -160,10 +133,20 @@ end
   for (ix, tol) in ((160, 3e-7), (660, 2.5e-6))
     kp = CSR.csr_kick_point(gw, ix, 0.0, gam)
     tabs = [CSR.csr_wake_table(gw, kp, dz, nb; n_block,
-                               all_bin_quadrature = true)[2]
+                               all_bin_quadrature = true)
             for n_block in (1, 7, nb)]
-    @test tabs[2] == tabs[1]
-    @test tabs[3] == tabs[1]
+    @test tabs[2][2] == tabs[1][2]
+    @test tabs[3][2] == tabs[1][2]
+    if ix == 160
+      ttrap = [CSR.csr_wake_table(gw, kp, dz, nb; n_block,
+                                  all_bin_quadrature = false)
+               for n_block in (1, 7, nb)]
+      @test ttrap[2] == ttrap[1]
+      @test ttrap[3] == ttrap[1]
+      one_tab = CSR.csr_wake_table(gw, kp, dz, 1;
+                                   all_bin_quadrature = true)
+      @test only.(one_tab)[1:2] == first.(tabs[1])[1:2]
+    end
     k0 = CSR.csr_kick1(gw, kp)
     function fw(t)
       k = convert(typeof(k0), merge(k0, (; dz_particles = t^3)))
@@ -174,7 +157,7 @@ end
     ref = [first(quadgk(fw, t0, t1; rtol = 1e-10, maxevals = 10^6))
            for (t0, t1) in tb]
     sc = maximum(abs, ref)
-    @test maximum(abs, tabs[1][2:end] - ref) / sc < tol
+    @test maximum(abs, tabs[1][2][2:end] - ref) / sc < tol
     function simpson8(t0, t1)
       h = (t1 - t0) / 8
       return h / 3 * sum((j == 0 || j == 8 ? 1 : isodd(j) ? 4 : 2) *

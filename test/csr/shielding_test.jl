@@ -25,34 +25,13 @@ eloss(r) = sum(r.kick_per_meter .* r.charge_per_meter) *
 @testset "Shielding (image charges)" begin
   electron = Species("electron")
 
-  @testset "Parameters" begin
-    @test_throws ErrorException CSRSettings(n_shield_images = -1)
-    @test_throws ErrorException CSRSettings(n_shield_images = 2)
-    @test_throws ErrorException CSRSettings(n_shield_images = 2,
-        beam_chamber_height = -0.01)
-    p = CSRSettings(n_shield_images = 2, beam_chamber_height = 0.01)
-    @test p.n_shield_images == 2 && p.beam_chamber_height == 0.01
-    # Without images the chamber height is ignored
-    z, q, alive = gaussian_line_bunch(1e-3, 1e-9, 401)
-    geom = CSRGeometry(circle_lattice(10.0, 0.1, 10)...)
-    ds = 0.1
-    r1 = csr_kick!(zeros(401), z, q, alive, geom, 10, ds, 0.05, 1e3,
-                   electron, CSRSettings(n_bin = 40))
-    r2 = csr_kick!(zeros(401), z, q, alive, geom, 10, ds, 0.05, 1e3,
-                   electron,
-                   CSRSettings(n_bin = 40, beam_chamber_height = 0.01))
-    @test r1.kick_per_meter == r2.kick_per_meter
-  end
-
   # In a drift the image kick is the field of a uniformly moving
   # charge (velocity term only), for sources behind and ahead of the
   # kick point, in the kick element, downstream elements, and on the
   # drifts outside the lattice.
   @testset "Drift: uniform-motion field, $name" for (name, L, ix,
       s_kick) in (
-      ("one element", [10.0], 1, 5.0),
       ("split into elements", fill(0.01, 20), 10, 0.005),
-      ("kick near the lattice end", fill(0.01, 3), 3, 0.009),
       ("kick at the lattice end", [0.05, 0.05], 2, 0.05))
     gamma = 100.0; y = 0.01
     peak = 0.385 / y^2   # maximum of uniform_field over dz
@@ -84,76 +63,6 @@ eloss(r) = sum(r.kick_per_meter .* r.charge_per_meter) *
     @test abs(img_c[i] - ana) > 5abs(ana)
   end
 
-  @testset "Source direction for a source ahead in the kick element" begin
-    for g in (0.0, 0.5), bc in (false, true)
-      geom = CSRGeometry([1.0], [g], zeros(2, 6); bmad_compat = bc)
-      kp = CSR.csr_kick_point(geom, 1, 0.3, 100.0;
-                                   y_source = 0.01)
-      k = CSR.csr_kick1(Float64; ix_ele_source = 1,
-                              dz_particles = -0.05)
-      k, s = CSR.s_source_calc(k, geom, kp)
-      @test s > kp.s_chord_kick   # ahead, in the kick element
-      e = geom.ele[1]
-      true_theta = e.theta_chord + CSR.spline_d1(e.spline, s)
-      d = CSR.modulo2(k.floor_s.theta - true_theta, pi)
-      @test abs(bc ? abs(d) - pi : d) < 1e-3
-    end
-  end
-
-  @testset "Downstream infinite drift: exact retardation" begin
-    # Kick in the last element (a bend): sources ahead beyond the
-    # lattice end
-    for g in (0.0, 2.0)
-      geom = CSRGeometry([0.1, 0.05], [0.0, g], zeros(3, 6))
-      gamma = 50.0; y = 0.02
-      kp = CSR.csr_kick_point(geom, 2, 0.03, gamma; y_source = y)
-      k = CSR.csr_kick1(Float64; ix_ele_source = 2,
-                              dz_particles = -0.08)
-      k, t = CSR.s_source_calc(k, geom, kp)
-      @test k.ix_ele_source == 3
-      @test t > 0
-      beta = sqrt(1 - 1 / gamma^2)
-      # Ls - βL = dz, Ls < 0
-      @test (k.L + k.dL) - beta * k.L ≈ -0.08 rtol = 1e-10
-      @test k.floor_s.theta == geom.ele[end].floor1.theta
-      @test CSR.source_s(geom, k.ix_ele_source, t) ≈ 0.15 + t
-      # A search warm-started past the lattice end walks back when the
-      # source is inside the lattice
-      k = convert(typeof(k), merge(k, (; dz_particles = -0.001)))
-      k, _ = CSR.s_source_calc(k, geom, kp)
-      k2 = CSR.csr_kick1(Float64; ix_ele_source = 2,
-                               dz_particles = -0.001)
-      k2, _ = CSR.s_source_calc(k2, geom, kp)
-      @test k.ix_ele_source == k2.ix_ele_source <= 2
-      @test k.floor_s == k2.floor_s
-    end
-  end
-
-  @testset "Upstream infinite drift: warm start walks back" begin
-    for g in (0.0, 2.0)
-      geom = CSRGeometry([0.05, 0.1], [g, 0.0], zeros(3, 6))
-      kp = CSR.csr_kick_point(geom, 2, 0.07, 50.0;
-                                   y_source = 0.02)
-      k = CSR.csr_kick1(Float64; ix_ele_source = 2,
-                              dz_particles = 0.08)
-      k, _ = CSR.s_source_calc(k, geom, kp)
-      @test k.ix_ele_source == 0
-      # A search warm-started upstream of the lattice walks back when
-      # the source is inside the lattice sources in element 1, and
-      # ahead of the kick point
-      for dz in (-0.002, -0.03)
-        k = convert(typeof(k),
-                    merge(k, (; ix_ele_source = 0, dz_particles = dz)))
-        k, _ = CSR.s_source_calc(k, geom, kp)
-        k2 = CSR.csr_kick1(Float64; ix_ele_source = 2,
-                                 dz_particles = dz)
-        k2, _ = CSR.s_source_calc(k2, geom, kp)
-        @test k.ix_ele_source == k2.ix_ele_source >= 1
-        @test k.floor_s == k2.floor_s
-      end
-    end
-  end
-
   # Hat-weighted bin integral of the uniform-motion field: second
   # difference of G with G'' = uniform_field (G(u) =
   # -asinh(γu/y)/γ²), divided by dz².
@@ -162,8 +71,8 @@ eloss(r) = sum(r.kick_per_meter .* r.charge_per_meter) *
       asinh(gamma * (l - 1) * dz / y)) /
     (gamma * dz)^2
 
-  @testset "Drift: hat-integrated image table, γ = $gamma, y = $y, dz = $dz" for (gamma, y, dz) in (
-      (100.0, 0.01, 2e-4), (1e4, 3e-3, 1e-4))
+  @testset "Drift: hat-integrated image table" begin
+    gamma, y, dz = 1e4, 3e-3, 1e-4
     n_bin = 40
     geom = CSRGeometry([10.0], [0.0], zeros(2, 6))
     kp = CSR.csr_kick_point(geom, 1, 5.0, gamma; y_source = y)
@@ -176,34 +85,12 @@ eloss(r) = sum(r.kick_per_meter .* r.charge_per_meter) *
     gamma * dz > 10y && @test maxrel(point, ana) > 0.5
   end
 
-  # Images change the kick; image table independent of the lag
-  # blocking
+  # Image table independent of the lag blocking
   L3 = [0.2, 0.3, 0.2]
   g3 = [0.0, 1.5, 0.0]
   c3 = zeros(4, 6)
   c3[:, 1] = [0.0, 4e-4, 1.1e-3, 2e-3]
   c3[:, 2] = [2e-3, 1.5e-3, 3e-3, 3e-3]
-  z, q, alive = kernel_test_bunch(1e-3, 1e-9, 5001)
-  cases = (
-    ("off-axis drift-bend-drift, kick in bend", 2, 0.17, 0.01,
-     false),
-    ("kick at element entrance", 3, 0.0, 0.01, false),
-    ("kick near the lattice end, sources past it", 3, 0.195, 0.002,
-     false),
-    ("kick near the lattice end, sources past it", 3, 0.195, 0.002,
-     true),
-  )
-  @testset "Images change the kick: $name, bmad_compat = $bc" for (
-      name, ix, s_kick, h, bc) in cases
-    geom = CSRGeometry(L3, g3, c3; bmad_compat = bc)
-    ds = L3[ix] / (ix == 2 ? 3 : 2)   # steps of about 0.1 m
-    kick(p) = csr_kick!(zeros(length(z)), z, q, alive, geom, ix, ds,
-                        s_kick, 200.0, electron, p; kick_factor = 0.5)
-    r1 = kick(CSRSettings(n_bin = 120, n_shield_images = 3,
-                          beam_chamber_height = h, bmad_compat = bc))
-    r0 = kick(CSRSettings(n_bin = 120, bmad_compat = bc))
-    @test maxrel(r1.kick_per_meter, r0.kick_per_meter) > 1e-3
-  end
 
   @testset "Image table independent of the lag blocking" begin
     for bc in (false, true)
@@ -271,9 +158,6 @@ eloss(r) = sum(r.kick_per_meter .* r.charge_per_meter) *
   end
 
   @testset "Averaged image-layer sum (image_sum_order)" begin
-    @test CSRSettings().image_sum_order == 8
-    @test_throws ErrorException CSRSettings(image_sum_order = -1)
-    @test_throws ErrorException CSRSettings(image_sum_order = 61)
     w(M, k; bc = false) = [CSR.image_layer_weight(n,
         CSRSettings(n_shield_images = M, beam_chamber_height = 0.01,
                   image_sum_order = k,

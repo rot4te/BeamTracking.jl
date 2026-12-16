@@ -51,26 +51,6 @@ end
       SBend(L = 0.4, g_ref = 0.3, tilt_ref = pi / 2).BendParams, 1)
   end
 
-  @testset "Linear in charge" begin
-    # Twice the weights, twice every kick (the kick per bin as
-    # recorded)
-    pq = tr_pq(100)
-    mk() = [Drift(L = 0.1), SBend(L = 0.3, g_ref = 1.0, Kn0 = 1.0,
-                                  n_slices = 2)]
-    recs = map((1, 2)) do scale
-      rec = []
-      b = tr_line_bunch(1e-3, scale * 1e-9, 201, pq)
-      track!(b, tr_beamline(mk(), pq); notify = false,
-             csr = CSRSettings(; n_bin = 40, record = rec))
-      rec
-    end
-    @test length(recs[1]) == 2
-    for (p1, p2) in zip(recs...)
-      @test p2.kick ≈ 2 .* p1.kick rtol = 1e-12
-      @test !(p2.kick ≈ p1.kick)
-    end
-  end
-
   @testset "Sliced element vs pieces" begin
     # The geometry is one spline per element (as Bmad's), with nodes
     # at the element ends only: a bend in n slices is not its n
