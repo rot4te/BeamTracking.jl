@@ -243,6 +243,7 @@
     c = (; st, ix = 5, k = 1, n_slices = 1)
     @test_opt target_modules = (BeamTracking, BTBL) BTBL.universal!(b,
       ele.tracking_method, ele, BTBL._SliceUniversalParams(up, 1),
+      up.fringe_in, up.fringe_out, nothing, nothing,
       nothing, nothing, nothing, nothing, nothing, nothing, blp,
       nothing, nothing, nothing, nothing, nothing, ref, Val(false),
       Val(false), Val(false), 1, b, c)

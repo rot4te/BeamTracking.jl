@@ -11,7 +11,7 @@ using Test,
 
 using BeamTracking: Coords, KernelCall, Q0, QX, QY, QZ, STATE_ALIVE, STATE_LOST, C_LIGHT,
       STATE_LOST_NEG_X, STATE_LOST_POS_X, STATE_LOST_NEG_Y, STATE_LOST_POS_Y, STATE_LOST_PZ, STATE_LOST_Z,
-      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, sincuc, expq, atan2,
+      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, expq, atan2,
       quat_mul, quat_rotate, gaussian_random
 
 include("../lattices/sagan_cavity_lat.jl")
@@ -253,5 +253,13 @@ end
     track!(b, cav_bl.line[2]; notify = false)
     @test b.coords.v[6] == pz_cavity
     @test b.p_over_q_ref == cav_bl.p_over_q_ref
+  end
+
+  # The chains of a Float32 Bunch contain no Float64 (a GPU without Float64 cannot run them)
+  for bl in (lat2.beamlines[3], lat2.beamlines[4], lat3.beamlines[2])
+    b = Bunch(Float32.(v1), Float32.(quat1); species=species, p_over_q_ref=bl.p_over_q_ref)
+    for pc in ext.prepare(b, bl; notify=false)
+      @test !occursin("Float64", string(typeof(ext.process_preparameters(pc.kc, b))))
+    end
   end
 end

@@ -1,6 +1,3 @@
-
-const REGISTER_SIZE = register_size()
-
 # This is here in case kernel chain needs to be run 
 # but is not fully filled. It does nothing
 blank_kernel!(args...) = nothing
@@ -33,14 +30,22 @@ function num_lower(::Type{T}, tf::TimeFunction) where {T<:Union{Float32,Float16}
   # the kernels evaluate it at times of type T (with a particle's values of captured batches)
   S = typeof(map_batches(b -> zero(eltype(b.batch)), tf)(zero(T)))
   if S != T
-    error("
-      Failure to lower TimeFunction with output type $S to $T: if you are ramping
-      the reference energy, for $T support you will need to specify a ramping 
-      TimeFunction of `p_over_q_ref` that outputs $T.
+    error(lazy"
+      Failure to lower TimeFunction with output type $S to $T: only the Float64 numbers it
+      captures are converted to $T (e.g. not a Float64 literal in a function of t).
     ")
   end
   return tf
 end
+
+# Times in seconds are not representable in Float16 (the speed of light is above its floatmax,
+# the time of flight through 1 m below its smallest subnormal): the parameters would be evaluated
+# at wrong times
+num_lower(::Type{Float16}, ::TimeFunction) = error("
+  Time dependent parameters cannot be tracked in Float16: times in seconds are not representable
+  in it (the speed of light is above floatmax(Float16) = 65504, 1 m of flight below its smallest
+  subnormal 6e-8 s). Track in Float32 or Float64.
+")
 
 # Operations on TimeDependentParams capture their numbers (e.g. Float64 lattice parameters and 
 # species constants) in closures. Rebuild the closures of a TimeFunction with the captured Float64 
@@ -81,17 +86,9 @@ num_lower(::Type{T}, t::ForwardDiff.Dual{<:Any,Float64}) where {T<:ForwardDiff.D
 num_lower(::Type{T}, t::SArray{SI,Float64}) where {SI,S<:Union{Float32,Float16},T<:ForwardDiff.Dual{<:Any,S}} = S.(t)
 num_lower(::Type{T}, t::SArray{SI,ForwardDiff.Dual{TAG,Float64,N}}) where {SI,TAG,N,S<:Union{Float32,Float16},T<:ForwardDiff.Dual{<:Any,S}} = T.(t)
 num_lower(::Type{T}, t::S) where {T<:ForwardDiff.Dual{<:Any,<:Union{Float16,Float32}},S<:Tuple} = map(ti->num_lower(T, ti), t)
-function num_lower(::Type{T}, tf::TimeFunction) where {T<:ForwardDiff.Dual{<:Any,<:Union{Float32,Float16}}}
-  S = typeof(tf(0))
-  if S != ForwardDiff.valtype(T)
-    error("
-      Failure to lower TimeFunction with output type $S to $T: if you are ramping
-      the reference energy, for $T support you will need to specify a ramping 
-      TimeFunction of `p_over_q_ref` that outputs $T.
-    ")
-  end
-  return tf
-end
+# Lowered like the value type: evaluated at a Dual time, it returns a Dual of that type
+num_lower(::Type{T}, tf::TimeFunction) where {
+  S<:Union{Float32,Float16},T<:ForwardDiff.Dual{<:Any,S}} = num_lower(S, tf)
 
 function num_lower(::Type{T}, b::BatchParam) where {S<:Union{Float32,Float16},T<:ForwardDiff.Dual{<:Any,S}}
   B = eltype(b)
@@ -103,6 +100,21 @@ function num_lower(::Type{T}, b::BatchParam) where {S<:Union{Float32,Float16},T<
     return b
   end
 end
+# Nested Duals (e.g. second derivatives) of Float32/Float16: numbers as for the Dual they contain
+# (to Float32/Float16), Dual parameters converted to the nested type. Of Float64: unchanged
+const _NestedDual = ForwardDiff.Dual{<:Any,<:ForwardDiff.Dual}
+_single(::Type{T}) where {T} = base_type(T) <: Union{Float32,Float16}
+num_lower(::Type{T}, t) where {T<:_NestedDual} =
+  _single(T) ? num_lower(ForwardDiff.valtype(T), t) : t
+num_lower(::Type{T}, t::ForwardDiff.Dual{<:Any,Float64}) where {T<:_NestedDual} =
+  _single(T) ? T(t) : t
+num_lower(::Type{T}, t::SArray{SI,<:ForwardDiff.Dual{<:Any,Float64}}) where {SI,T<:_NestedDual} =
+  _single(T) ? T.(t) : t
+num_lower(::Type{T}, t::Tuple) where {T<:_NestedDual} =
+  _single(T) ? map(ti -> num_lower(T, ti), t) : t
+num_lower(::Type{T}, b::BatchParam) where {T<:_NestedDual} =
+  _single(T) && eltype(b) <: ForwardDiff.Dual{<:Any,Float64} ? BatchParam(T.(b.batch)) :
+  _single(T) ? num_lower(ForwardDiff.valtype(T), b) : b
 
 # In case KernelCall contains batch GPU array
 Adapt.@adapt_structure KernelCall
@@ -181,7 +193,10 @@ push(kc::KernelChain, kcall::Nothing) = kc
 push_transforms_out(kc::KernelChain, tout::Nothing) = kc
 push_transforms_in(kc::KernelChain, tin::Nothing) = kc
 
-push(kc::KernelChain, kcall) = @reset kc.chain = _push(kc.chain, kcall, coordstype(kc.ref))
+# Not inlined: it runs once per kernel when a chain is built, and inlined, its code was stored again
+# in universal! (and body, edge) of every element shape
+@noinline push(kc::KernelChain, kcall) =
+  @reset kc.chain = _push(kc.chain, kcall, coordstype(kc.ref))
 push_transforms_out(kc::KernelChain, tout) = @reset kc.transforms_out = _push(kc.transforms_out, tout, coordstype(kc.ref))
 push_transforms_in(kc::KernelChain, tin) = @reset kc.transforms_in = _push(kc.transforms_in, tin, coordstype(kc.ref))
 
@@ -206,7 +221,7 @@ end
   @inline _generic_kernel!(i, coords, kc)
 end
 
-_generic_kernel!(i, coords, kc) = __generic_kernel!(i, coords, kc.chain, beval(kc.ref, i, kc.batch_start), kc.batch_start, kc.transforms_out, kc.transforms_in)
+_generic_kernel!(i, coords, kc) = __generic_kernel!(i, _lane_coords(i, coords), kc.chain, beval(kc.ref, i, kc.batch_start), kc.batch_start, kc.transforms_out, kc.transforms_in)
 
 @generated function __generic_kernel!(i, coords, chain::T, ref, batch_start, transforms_out, transforms_in) where {T}
   N = length(T.parameters)
@@ -227,10 +242,13 @@ _generic_kernel!(i, coords, kc) = __generic_kernel!(i, coords, kc.chain, beval(k
   end
 end
 
-function __generic_kernel_noramp!(i, coords::Coords, chain, ref, batch_start, transforms_out, transforms_in)
-  body_callback = construct_main_callback(coords, batch_start, transforms_out, transforms_in, ref.t_enter, ref.beta_gamma_enter, ref.ds_step, ref.g, ref.s0, ref.s_enter, ref.step0)
+# t: the particle's time at the entrance (see entrance_time), at which every time dependent
+# parameter of the chain and of its transforms is evaluated
+function __generic_kernel_noramp!(i, coords::Coords, chain, ref, batch_start, transforms_out, transforms_in,
+                                  t=entrance_time(i, coords, chain, ref, batch_start, transforms_out, transforms_in))
+  body_callback = construct_main_callback(coords, batch_start, transforms_out, transforms_in, ref.t_enter, ref.beta_gamma_enter, ref.ds_step, ref.g, ref.s0, ref.s_enter, ref.step0, t)
   body_coords = Coords(coords.state, coords.v, coords.q, coords.weight, body_callback)
-  __generic_kernel_noramp_body!(i, body_coords, chain, batch_start, ref.t_enter, ref.beta_gamma_enter)
+  __generic_kernel_noramp_body!(i, body_coords, _without_callbacks(coords), chain, batch_start, t)
   # note: t_ref only used by transforms, can pass 0 for t_ref_transform 
   # beta_gamma is like ds_step and g, passed to callback, so that can't be 0
   exit_callback = construct_main_callback(coords, batch_start, (), (), 0, ref.beta_gamma_exit, ref.ds_step, ref.g, ref.s0, ref.s_enter, ref.step0)
@@ -239,11 +257,12 @@ function __generic_kernel_noramp!(i, coords::Coords, chain, ref, batch_start, tr
 end
 
 
-@unroll function __generic_kernel_noramp_body!(i, body_coords, chain, batch_start, t_ref_enter, beta_gamma_ref_enter)
+@unroll function __generic_kernel_noramp_body!(i, body_coords, kcoords, chain, batch_start, t)
   @unroll for kcall in chain
     bargs = process_batch_args(i, kcall.args, batch_start)
-    args = process_time_args(i, body_coords, bargs, t_ref_enter, beta_gamma_ref_enter)
-    (kcall.kernel)(i, body_coords, args...)
+    args = process_time_args(bargs, t)
+    kcall.kernel(i, _kernel_coords(kcall.kernel, body_coords, kcoords), args...,
+                 _kernel_tail(kcall.kernel, kcoords)...) # (see _without_callbacks)
   end
 end
 
@@ -253,8 +272,9 @@ function __generic_kernel_ramp!(i, coords::Coords, chain, ref, batch_start, tran
   @assert last(chain).args[1] isa TimeFunction
   @assert last(chain).args[2] isa TimeFunction
   # Have to store each particles initial time:
-  t_initial = compute_time(coords.v[i,ZI], coords.v[i,PZI], ref.t_enter, ref.beta_gamma_enter)
-  @inline __generic_kernel_noramp!(i, coords, Base.front(chain), ref, batch_start, transforms_out, transforms_in)
+  t_initial = @inbounds compute_time(coords.v[i,ZI], coords.v[i,PZI], ref.t_enter,
+                                     ref.beta_gamma_enter)
+  @inline __generic_kernel_noramp!(i, coords, Base.front(chain), ref, batch_start, transforms_out, transforms_in, t_initial)
   # With initial particle's time we now know the dbeta_gamma to evaluate for the last function
   beta_gamma_in_ele = teval(last(chain).args[1], t_initial)
   dbeta_gamma_in_ele = teval(last(chain).args[2], t_initial)
@@ -275,14 +295,42 @@ function process_batch_args(i, args, batch_start)
   end
 end
 
-@inline function process_time_args(i, coords, args, t_ref, beta_gamma_ref)
-  if static_timecheck(args) 
-    let t = compute_time(coords.v[i,ZI], coords.v[i,PZI], t_ref, beta_gamma_ref)
-      return teval(args, t)
-    end
+# Time dependent arguments evaluated at the time t
+@inline process_time_args(args, t) = static_timecheck(args) ? teval(args, t) : args
+
+# The particle's time at the entrance of the element (or slice) of the chain, at which every time
+# dependent parameter of its kernels and transforms is evaluated (so they all see the same values,
+# e.g. the edges the field of the body): from its coordinates before any kernel of the chain, in the
+# reference it arrives with (with a change of the reference momentum at the entrance, the old one:
+# the shift keeps the particle's momentum, so the time is that in the new reference). nothing if
+# nothing is time dependent
+@inline function entrance_time(i, coords, chain, ref, batch_start, transforms_out, transforms_in)
+  if timecheck_kcalls(chain) || timecheck_kcalls(transforms_out) || timecheck_kcalls(transforms_in)
+    beta_gamma = arrival_beta_gamma(i, chain, ref.beta_gamma_enter, batch_start)
+    return @inbounds compute_time(coords.v[i,ZI], coords.v[i,PZI], ref.t_enter, beta_gamma)
   else
-    return args
+    return nothing
   end
+end
+
+@unroll function timecheck_kcalls(kcalls)
+  @unroll for kcall in kcalls
+    if static_timecheck(kcall.args)
+      return true
+    end
+  end
+  return false
+end
+
+# The reference energy the particle arrives with: the old one of a change of the reference momentum
+# in the chain, else that of the element
+@unroll function arrival_beta_gamma(i, chain, beta_gamma_enter, batch_start)
+  @unroll for kcall in chain
+    if kcall.kernel === reference_momentum_shift!
+      return first(process_batch_args(i, kcall.args, batch_start))
+    end
+  end
+  return beta_gamma_enter
 end
 
 # Generic function to launch a kernel on the bunch coordinates matrix
@@ -304,17 +352,27 @@ end
 
 @inline launch!(coords::Coords, kc::KernelChain, o::LaunchOptions{KA,ES,MT}) where {KA,ES,MT} =
   launch!(coords, kc; groupsize=o.groupsize, use_KA=KA, use_explicit_SIMD=ES, use_cpu_multithreading=MT)
+# Only the particles in the range (e.g. a chunk of the particles tracked by one thread)
+@inline function launch!(coords::Coords, kc::KernelChain, o::LaunchOptions{KA,ES,MT},
+                         particles::UnitRange{Int}) where {KA,ES,MT}
+  checkbounds(coords.v, particles, :)
+  launch!(coords, kc; groupsize=o.groupsize, use_KA=KA, use_explicit_SIMD=ES,
+          use_cpu_multithreading=MT, particles)
+end
 
 @inline function launch!(
   coords::Coords{<:Any,V},
   kc::KernelChain;
-  groupsize::Union{Nothing,Integer}=nothing, #backend isa CPU ? floor(Int,REGISTER_SIZE/sizeof(eltype(v))) : 256 
+  groupsize::Union{Nothing,Integer}=nothing,
   use_cpu_multithreading::Bool=false,
   use_KA::Bool=!(get_backend(coords.v) isa CPU && isnothing(groupsize)),
-  use_explicit_SIMD::Bool=!use_KA #&& (@static VERSION < v"1.11" || Sys.ARCH != :aarch64) # Default to use explicit SIMD on CPU, excepts for Macs above LTS bc SIMD.jl bug
+  use_explicit_SIMD::Bool=!use_KA, #&& (@static VERSION < v"1.11" || Sys.ARCH != :aarch64) # Default to use explicit SIMD on CPU, excepts for Macs above LTS bc SIMD.jl bug
+  particles::Union{Nothing,UnitRange{Int}}=nothing # (all if nothing)
 ) where {V}
   v = coords.v
   N_particle = size(v, 1)
+  # The particles launched: f:l
+  f, l = isnothing(particles) ? (1, N_particle) : (first(particles), last(particles))
 
   if use_KA && use_explicit_SIMD
     error("Cannot use both KernelAbstractions (KA) and explicit SIMD")
@@ -325,62 +383,85 @@ end
   end
 =#
   if !use_KA
-    if use_explicit_SIMD && V <: SIMD.FastContiguousArray && eltype(V) <: SIMD.ScalarTypes && pick_vector_width(eltype(V)) > 1 # do SIMD
-      # 64-byte vectors (8 Float64, 16 Float32) or the native width if wider. Longer than a NEON or
-      # AVX2 register: the CPU splits each operation into independent ones it can overlap
-      simd_lane_width = max(pick_vector_width(eltype(V)), 64 ÷ sizeof(eltype(V)))
+    # Float16 particles one at a time: VecMath and SIMD.jl have no sinh, atan, ... for Vecs of
+    # Float16
+    if use_explicit_SIMD && V <: SIMD.FastContiguousArray && eltype(V) <: SIMD.ScalarTypes &&
+       eltype(V) != Float16 # do SIMD
+      # 64-byte vectors (8 Float64, 16 Float32) on every CPU. Longer than a NEON or AVX2
+      # register: the CPU splits each operation into independent ones it can overlap
+      simd_lane_width = 64 ÷ sizeof(eltype(V))
       lane = SIMD.VecRange{Int(simd_lane_width)}(0)
-      rmn = rem(N_particle, simd_lane_width)
-      N_SIMD = N_particle - rmn
+      rmn = rem(l - f + 1, simd_lane_width)
+      N_SIMD = l - rmn
       if use_cpu_multithreading
-        Threads.@threads for i in 1:simd_lane_width:N_SIMD
+        Threads.@threads for i in f:simd_lane_width:N_SIMD
           @assert last(i) <= N_particle "Out of bounds!"  # Use last because SIMD.VecRange SIMD
           _generic_kernel!(lane+i, coords, kc)
         end
       else
-        for i in 1:simd_lane_width:N_SIMD
+        for i in f:simd_lane_width:N_SIMD
           @assert last(i) <= N_particle "Out of bounds!"  # Use last because SIMD.VecRange SIMD
           _generic_kernel!(lane+i, coords, kc)
         end
       end
-      # The remainder: native-width vectors, then one particle at a time (a remainder of up to 15
-      # Float32 particles one at a time was up to 1.9x slower than the native width)
-      native_lane_width = pick_vector_width(eltype(V))
-      N_native = N_SIMD
-      if native_lane_width < simd_lane_width
-        native_lane = SIMD.VecRange{Int(native_lane_width)}(0)
-        N_native = N_particle - rem(N_particle - N_SIMD, native_lane_width)
-        for i in N_SIMD+1:native_lane_width:N_native
-          @assert last(i) <= N_particle "Out of bounds!"
-          _generic_kernel!(native_lane+i, coords, kc)
-        end
+      # The remainder: half-width vectors (4 Float64, 8 Float32), then one particle at a time (a
+      # remainder of up to 15 Float32 particles one at a time was up to 1.9x slower than 8-wide
+      # vectors)
+      half_lane_width = simd_lane_width ÷ 2
+      half_lane = SIMD.VecRange{Int(half_lane_width)}(0)
+      N_half = l - rem(l - N_SIMD, half_lane_width)
+      for i in N_SIMD+1:half_lane_width:N_half
+        @assert last(i) <= N_particle "Out of bounds!"
+        _generic_kernel!(half_lane+i, coords, kc)
       end
-      for i in N_native+1:N_particle
+      for i in N_half+1:l
         @assert last(i) <= N_particle "Out of bounds!"
         _generic_kernel!(i, coords, kc)
       end
     else
-      if use_cpu_multithreading
-        Threads.@threads for i in 1:N_particle
+      # (TPS serially: GTPSA before v2 is not thread-safe)
+      if use_cpu_multithreading && isbitstype(eltype(V))
+        Threads.@threads for i in f:l
           @assert last(i) <= N_particle "Out of bounds!"
           _generic_kernel!(i, coords, kc)
         end
       else
-        @simd for i in 1:N_particle
+        @simd for i in f:l
           @assert last(i) <= N_particle "Out of bounds!"
           _generic_kernel!(i, coords, kc)
         end
       end
     end
   else
+    isnothing(particles) || particles == 1:N_particle ||
+      error("KernelAbstractions can only launch all particles")
     backend = get_backend(v)
-    if isnothing(groupsize)
-      kernel! = generic_kernel!(backend)
+    if backend isa CPU
+      # KernelAbstractions on the CPU (PoCL) is only used when asked for: called through an
+      # inference barrier, so that it is not compiled (and stored in package images) with every
+      # kernel chain that runs on the CPU (44 MB of the SciBmad image)
+      Base.inferencebarrier(_launch_KA!)(backend, coords, kc, groupsize, N_particle)
     else
-      kernel! = generic_kernel!(backend, groupsize)
+      _launch_KA!(backend, coords, kc, groupsize, N_particle)
     end
-    kernel!(coords, kc; ndrange=N_particle)
   end
+  return nothing
+end
+
+function _launch_KA!(backend, coords, kc, groupsize, N_particle)
+  # GPU backends with an always_inline option (CUDA): every device function inlined into the
+  # kernel (integrate_steps!, fringe!, normalized_field, the series): called, their arguments and
+  # the coordinates went through local memory (stack frames of 112-328 B per thread). ESR, A100,
+  # 1e6 particles: Float64 -26%, Float32 -49% per turn; first compile +0.7 s. Not bitwise (the
+  # bend differs at rounding level). No effect on the CPU and Metal (their backends have no field)
+  hasfield(typeof(backend), :always_inline) &&
+    (backend = Accessors.@set backend.always_inline = true)
+  if isnothing(groupsize)
+    kernel! = generic_kernel!(backend)
+  else
+    kernel! = generic_kernel!(backend, groupsize)
+  end
+  kernel!(coords, kc; ndrange=N_particle)
   return nothing
 end
 
@@ -403,12 +484,12 @@ function check_kwargs(mac, kwargs...)
       pk = Pair(k.args...)
       idx = findfirst(t->t==pk[1], map(t->t[1], valid_kwargs))
       if isnothing(idx)
-        error("Unrecognized input to @$(mac) macro: $(pk[1])")
+        error(lazy"Unrecognized input to @$(mac) macro: $(pk[1])")
       elseif typeof(pk[2]) != valid_kwargs[idx][2]
-        error("Type for keyword argument `$(pk[1])` must be `$(valid_kwargs[idx][2])`")
+        error(lazy"Type for keyword argument `$(pk[1])` must be `$(valid_kwargs[idx][2])`")
       end
     else
-      error("Unrecognized input to @$(mac) macro: $k")
+      error(lazy"Unrecognized input to @$(mac) macro: $k")
     end
   end
 end
@@ -416,6 +497,9 @@ end
 # Also allow launch! on single KernelCalls
 @inline launch!(coords::Coords, kcall::KernelCall; kwargs...) = launch!(coords, KernelChain((kcall,), RefState{eltype(coords.v)}(0,0,0,0,0,0,0,0,0,0,1)); kwargs...)
 
+# fastgtpsa=true wraps the body in GTPSA's @FastGTPSA, which must leave the arithmetic of every
+# other number type (floats, SIMD lanes, Duals) exactly as written: see agents/kernels.md,
+# "Numerical forms that must stay as written"
 macro makekernel(args...)
   kwargs = args[1:length(args)-1]
   fcn = last(args)
@@ -429,7 +513,7 @@ macro makekernel(args...)
 
   # Check if function body contains a return:
   MacroTools.postwalk(body) do x
-    !(@capture(x, return _)) || error("Return statement not permitted in a kernel function $(signature[1])")
+    !(@capture(x, return _)) || error(lazy"Return statement not permitted in a kernel function $(signature[1])")
   end
 
   check_kwargs(:makekernel, kwargs...)

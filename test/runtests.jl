@@ -13,11 +13,10 @@ using Test,
 
 using BeamTracking: Coords, KernelCall, make_kernel_call, Q0, QX, QY, QZ, STATE_ALIVE, STATE_LOST, C_LIGHT,
       STATE_LOST_NEG_X, STATE_LOST_POS_X, STATE_LOST_NEG_Y, STATE_LOST_POS_Y, STATE_LOST_PZ, STATE_LOST_Z,
-      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, sincuc, expq, atan2,
+      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, expq, atan2,
       quat_mul, quat_rotate, gaussian_random
 using Beamlines: isactive
 
-@show BeamTracking.REGISTER_SIZE
 @show Sys.ARCH
 @show Threads.nthreads()
 
@@ -210,7 +209,10 @@ end
 # BEAMTRACKING_TEST_GROUP. With the variable unset -- `Pkg.test()`, or running
 # this file directly -- every group runs, exactly as before.
 const TEST_GROUPS = Dict(
-  "core" => ["miscellaneous_test.jl",
+  # The timing ratios need a fresh process: the kernels that other tests compile make the dynamic
+  # dispatch slower (the per particle ramp of performance_test.jl takes 2x as long after them)
+  "core" => ["performance_test.jl",
+             "miscellaneous_test.jl",
              "sagan_cavity_tracking_test.jl",
              "BeamlinesExt_test.jl",
              "alignment_tracking_test.jl",
@@ -221,7 +223,7 @@ const TEST_GROUPS = Dict(
              "callback_test.jl",
              "ImplicitTracking_test.jl",
              "RungeKuttaTracking_test.jl",
-             "performance_test.jl"],
+             "vecmath_test.jl"],
   # By far the longest-running group; kept on its own so it does not set the
   # wall-clock floor for everything else.
   "symplectic" => ["BeamlinesExt_symplectic_test.jl"],

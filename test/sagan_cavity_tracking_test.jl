@@ -11,7 +11,7 @@ using Test,
 
 using BeamTracking: Coords, KernelCall, Q0, QX, QY, QZ, STATE_ALIVE, STATE_LOST, C_LIGHT,
       STATE_LOST_NEG_X, STATE_LOST_POS_X, STATE_LOST_NEG_Y, STATE_LOST_POS_Y, STATE_LOST_PZ, STATE_LOST_Z,
-      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, sincuc, expq, atan2,
+      rot_quaternion, inv_rot_quaternion, atan2, sincu, sinhcu, expq, atan2,
       quat_mul, quat_rotate, gaussian_random
 
 using Beamlines: isactive
@@ -58,21 +58,21 @@ a = 0.1
 #
 
 @testset "SaganCavityKernel" begin
-  args = (Val{true}(), Val{false}(), mass, q, P0c, dE, t_ref, Val{true}(), order, Bn, Bs, a, q*voltage, rf_omega, t_phi0)
+  args = (Val{true}(), nothing, mass, q, P0c, dE, t_ref, Val{true}(), order, Bn, Bs, a, q*voltage, rf_omega, t_phi0)
   bunch = Bunch(copy(vb1), deepcopy(quat1))
   BT.launch!(bunch.coords, make_kernel_call(BT.sagan_cavity_zero_L!, args))
   @test bunch.coords.v ≈ out1
   @test bunch.coords.q ≈ qout1
   test_matrix(m1out, make_kernel_call(BT.sagan_cavity_zero_L!, args), printit = printit)
 
-  args = (Val{true}(), Val{false}(), mass, q, P0c, dE, t_ref, Val{true}(), Val{true}(), order, Bn, Bs, a, q*voltage, rf_omega, t_phi0, L)
+  args = (Val{true}(), nothing, mass, q, P0c, dE, t_ref, Val{true}(), Val{true}(), order, Bn, Bs, a, q*voltage, rf_omega, t_phi0, L)
   bunch = Bunch(copy(vb1), deepcopy(quat1))
   BT.launch!(bunch.coords, make_kernel_call(BT.sagan_cavity_zero_L_active!, args))
   @test bunch.coords.v ≈ out2
   @test bunch.coords.q ≈ qout2
   test_matrix(m2out, make_kernel_call(BT.sagan_cavity_zero_L_active!, args))
 
-  args = (Val{true}(), Val{false}(), Val{false}(), mass, q, P0c, dE, t_ref, 2.0, Val{true}(), Val{true}(), order, Bn, Bs, a, q*gradient, rf_omega, t_phi0, L_active, L)
+  args = (Val{true}(), nothing, Val{false}(), mass, q, P0c, dE, t_ref, 2.0, Val{true}(), Val{true}(), order, Bn, Bs, a, q*gradient, rf_omega, t_phi0, L_active, L)
   bunch = Bunch(copy(vb1), deepcopy(quat1))
   BT.launch!(bunch.coords, make_kernel_call(BT.sagan_cavity_thick!, args))
   if printit; println(bunch.coords.v); end

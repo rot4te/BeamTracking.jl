@@ -214,13 +214,16 @@ end
       @test b.p_over_q_ref != pq
       h = tr_manual(mk, pqt, tr_line_bunch(1e-3, 1e-9, 201, pq;
                                            x = 1e-4); params, kw...)
-      @test h.coords.v == b.coords.v
+      # Per-particle ramp: the chain takes the particle's time before
+      # the CSR kick, the manual run after it (round-off: 2e-15)
+      @test upd ? maximum(abs, h.coords.v .- b.coords.v) < 1e-14 :
+                  h.coords.v == b.coords.v
       @test h.t_ref == b.t_ref
       # Negative control: γ of the reference at the start
       w = tr_manual(mk, pqt, tr_line_bunch(1e-3, 1e-9, 201, pq;
                                            x = 1e-4); params,
                     gamma_of = (b, bl) -> g0, kw...)
-      @test w.coords.v != b.coords.v
+      @test maximum(abs, w.coords.v .- b.coords.v) > 1e-14
 
       # Prepared == track! over three calls (the reference moves on,
       # and with it the centroid orbit)

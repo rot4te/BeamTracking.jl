@@ -3,8 +3,6 @@ using GTPSA,
       ReferenceFrameRotations,
       StaticArrays, 
       SIMD,
-      SIMDMathFunctions,
-      HostCPUFeatures,
       Unrolled,
       MacroTools,
       Adapt,
@@ -33,6 +31,7 @@ export planar_survey, csr_bin_particles, csr_kick_point,
        csr_wake_table, csr_image_table, csr_binned_kick,
        csr_kick_coef, csr_step_result
 
+include("utils/vecmath.jl")
 include("utils/float32.jl")
 include("utils/coord_transforms.jl")
 include("utils/math_simd.jl")
